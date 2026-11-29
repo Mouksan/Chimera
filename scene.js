@@ -1,5 +1,5 @@
 // Chimera — режим «Сцена» (этапы 2–3): позы, место, ракурс, детали, слоты персонажей A/B/C → промт сцены.
-// Каталоги — data/scene.json (порт из генератора поз; её сюжетные позы с готовыми персонажами не переносим; категории деталей и «Атмосфера» — свои),
+// Каталоги — data/scene.json (порт из генератора поз; её сюжетные позы с готовыми персонажами не переносим; категории деталей и окружения — свои),
 // грузятся только когда режим «Сцена» открыт. Тумблер «Сцена 18+» — в настройках, по умолчанию выключено.
 //
 // Персонажи сцены (7): список из 2–5 карточек (A…E). В карточку ставится персонаж из «Моих персонажей» или просто текст тегов.
@@ -10,7 +10,8 @@
 // Для NovelAI напрямую блоки уходят персонажными (nai), для Наистеры и таверны — склейка без `#`-тегов (positive).
 // Детали по персонажам (8): общих «Деталей» нет. У каждого персонажа свой раздел «Персонаж A…E» («Кто» + 13 категорий мультивыбор-чипов
 // со своими чипами «＋»); выбранное идёт в блок именно этого персонажа. Глаз «Разделы» скрывает категории у всех сразу (скрытая в промте
-// не участвует). «Поза и кадр» — основа, скрыть нельзя; временный раздел «Атмосфера» (до этапа 9) кладёт теги в общий блок.
+// не участвует). «Поза и кадр» — основа, скрыть нельзя. Раздел «Сцена» (9) — конструктор окружения: «Сеттинг», «Локация», «Обстановка», «Атмосфера»
+// (мультивыбор-чипы, общий блок промта, один замок на раздел). Выбран хоть один чип — место, прописанное в позе, не используется.
 // Поза «— пусто —» — без ролей и тегов позы: на ней пробуют конструктор. Поза выбирается из «Библиотеки» (выпадающая панель).
 // Комикс: у поз с сюжетом (story) страница рисуется одной картинкой — панели это кадры сюжета (теговый формат, как в
 // генераторе поз: comic, N panels, раскладка позы, «panel i: кто, теги кадра»). Имена персонажей берутся из слотов.
@@ -65,18 +66,16 @@ const CATS = [
     { id: 'arch', label: 'Архив' },
 ];
 
-const NO_PLACE_LABEL = 'как у позы (или спальня)';
-
 const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 const MIN_CHARS = 2;
 const MAX_CHARS = LETTERS.length;
-const ATMO = 'Атмосфера';       // единственная категория временного раздела «Атмосфера» (до этапа 9)
-const ATMO_OWNER = 'atmo';       // «хозяин» её чипов вместо номера персонажа
+const ENV_OWNER = 'env';         // «хозяин» категорий раздела «Сцена» вместо номера персонажа
+const ENV_ROLL = { 'Локация': [1, 1], 'Атмосфера': [1, 3] };   // что бросает «Случайная сцена»: сколько чипов (от, до); сеттинг и обстановка — только руками
 const OTHER = 'Прочее';         // сюда переехали свои «＋»-чипы из старых деталей
 // Пол карточки: ♂ парень, ♀ девушка, футанари (девушка + futanari), пуссибой (парень + pussyboy). «Не указан» считается ♂
 const GENDER_OPTIONS = [['m', '♂ парень'], ['f', '♀ девушка'], ['x', '⚥ футанари'], ['p', '⚥ пуссибой'], ['', 'не указан (считается ♂)']];
 const GENDER_ICON = { m: '♂', f: '♀', x: '⚥', p: '⚥' };
-const LOCK_KEYS = ['pose', 'place', 'shot'];   // замки полей; у деталей замок свой на каждого персонажа (card.lock)
+const LOCK_KEYS = ['pose', 'shot', 'env'];   // замки полей; у деталей замок свой на каждого персонажа (card.lock)
 
 // «Счётные» теги считает сцена по составу (2boys, 2boys + 1girl…), у карточки их быть не должно
 const COUNT_TAGS = new Set(['1boy', '1girl', '1other', 'solo', '2boys', '2girls', '3boys', '3girls', '4boys', '4girls', '5boys', '5girls', 'multiple boys', 'multiple girls']);
@@ -131,7 +130,7 @@ function normQuery(text) {
 }
 
 function prepare(raw) {
-    if (!raw || !raw.poses || !raw.sets || !raw.shots || !raw.detGroups || !Array.isArray(raw.atmo)) throw new Error('scene.json: неожиданный формат');
+    if (!raw || !raw.poses || !raw.shots || !raw.detGroups || !raw.envGroups) throw new Error('scene.json: неожиданный формат');
     const names = Object.keys(raw.poses);
     const hay = new Map(names.map((n) => [n, normQuery(`${n} ${(raw.poses[n].sh || []).join(' ')}`)]));
     // «— пусто —» в счётчики категорий не входит
@@ -148,7 +147,6 @@ function prepare(raw) {
         counts,
         emptyName: names.find((n) => raw.poses[n].empty) || '',
         detAll: new Set(Object.values(raw.detGroups).flat()),
-        firstSet: Object.keys(raw.sets)[0],
         firstShot: Object.keys(raw.shots)[0],
     };
 }
@@ -201,7 +199,6 @@ function normalizeState() {
     const st = getSettings().scene;
     if (!CATS.some((c) => c.id === st.cat)) st.cat = 'all';
     if (!data.poses[st.pose]) st.pose = data.emptyName || data.names[0] || '';
-    if (st.place && !data.sets[st.place]) st.place = '';
     if (st.shot && !data.shots[st.shot]) st.shot = '';
     if (typeof st.q !== 'string') st.q = '';
 
@@ -228,8 +225,18 @@ function normalizeState() {
         st.pose = data.emptyName || st.pose;
         st.v8 = true;
     }
+    // Этап 9, один раз: «Атмосфера» вошла в раздел «Сцена», выпадашка «Место» ушла (её выбор тестовый — сбрасываем)
+    if (st.v9 !== true) {
+        st.env = { ...(st.env || {}) };
+        if (Array.isArray(st.atmo)) st.env['Атмосфера'] = [...st.atmo];
+        delete st.atmo;
+        delete st.place;
+        if (st.ui.open.atmo !== undefined) st.ui.open.env = st.ui.open.atmo;
+        delete st.ui.open.atmo;
+        st.v9 = true;
+    }
     for (const g of Object.keys(st.customChips)) {
-        if (!(data.detGroups[g] || g === ATMO) || !Array.isArray(st.customChips[g])) {
+        if (!(data.detGroups[g] || data.envGroups[g]) || !Array.isArray(st.customChips[g])) {
             delete st.customChips[g];
             continue;
         }
@@ -241,13 +248,21 @@ function normalizeState() {
             return true;
         });
     }
-    st.ui.groups = { [ATMO]: Boolean(st.ui.groups[ATMO]) };
+    // категории раздела «Сцена»: что выбрано, какие открыты (общие для всего раздела), какие скрыты
+    const envGroups = {};
+    for (const g of Object.keys(data.envGroups)) envGroups[g] = Boolean(st.ui.groups[g]);
+    st.ui.groups = envGroups;
     for (const k of Object.keys(st.ui.hidden)) {
-        if (data.detGroups[k] || k === ATMO) st.ui.hidden[k] = Boolean(st.ui.hidden[k]);
+        if (data.detGroups[k] || data.envGroups[k]) st.ui.hidden[k] = Boolean(st.ui.hidden[k]);
         else delete st.ui.hidden[k];
     }
-    const atmoValid = new Set([...data.atmo, ...(st.customChips[ATMO] || [])]);
-    st.atmo = [...new Set((Array.isArray(st.atmo) ? st.atmo : []).filter((t) => atmoValid.has(t)))];
+    const env = {};
+    for (const g of Object.keys(data.envGroups)) {
+        const valid = new Set([...data.envGroups[g], ...(st.customChips[g] || [])]);
+        const list = [...new Set((Array.isArray(st.env?.[g]) ? st.env[g] : []).filter((t) => valid.has(t)))];
+        if (list.length) env[g] = list;
+    }
+    st.env = env;
 
     // Персонажи сцены: список из 2–5 карточек. Старые слоты A/B/C (до этапа 7) переезжают в список один раз;
     // сами `slots` остаются нетронутыми (на случай отката на прошлую версию)
@@ -277,8 +292,9 @@ function normalizeState() {
         return v;
     });
     while (st.chars.length < MIN_CHARS) st.chars.push(emptyChar());
-    st.locks = { pose: false, place: false, shot: false, ...(st.locks || {}) };
+    st.locks = { pose: false, shot: false, env: false, ...(st.locks || {}) };
     delete st.locks.details;   // общих деталей больше нет: замок теперь у каждого персонажа
+    delete st.locks.place;     // «Место» заменил раздел «Сцена» с одним замком на весь раздел
     st.comic = st.comic !== false;
 }
 
@@ -419,13 +435,12 @@ export function buildScene() {
     const shotRaw = data.shots[shotKey] || [];
     const shotTags = shotRaw.length ? shotRaw : (a.cam || []);
 
-    // Место: выбранное руками перебивает место позы; не выбрано — место позы, а если его нет — спальня
-    const placeTags = st.place && data.sets[st.place]
-        ? data.sets[st.place]
-        : (a.place && a.place.length ? a.place : (data.sets[data.firstSet] || []));
-
-    // «Атмосфера» (временный раздел) — в общий блок; скрытая в промте не участвует
-    const atmo = isHidden(ATMO) ? [] : (st.atmo || []);
+    // «Сцена»: сеттинг, локация, обстановка, атмосфера (в этом порядке); скрытая категория в промте не участвует
+    const env = {};
+    for (const g of Object.keys(data.envGroups)) env[g] = isHidden(g) ? [] : (st.env?.[g] || []);
+    const envTags = Object.values(env).flat();
+    // Место позы: выбран хоть один чип «Сцены» — место позы не используется; пусто — место позы, а если его нет, у готовых поз спальня (у «— пусто —» ничего)
+    const placeTags = envTags.length ? [] : (a.place && a.place.length ? a.place : (a.empty ? [] : (data.fallbackPlace || [])));
 
     const shape = poseShape(a);
     const split = s.sceneSplit !== false;
@@ -480,13 +495,13 @@ export function buildScene() {
         comicTags = [preface, ...panels];
     }
 
-    // Общий блок: основа (с тегами количества), общие теги позы, (комикс: раскладка), место, атмосфера, ракурс (в комиксе его задаёт кадр), кадры.
+    // Общий блок: основа (с тегами количества), общие теги позы, (комикс: раскладка), место позы (если «Сцена» пуста), сеттинг/локация/обстановка/атмосфера, ракурс (в комиксе его задаёт кадр), кадры.
     // Взаимодействия (#) уходят в блоки персонажей
     const mutual = [...sh, ...cast.flatMap((p) => p.details)].filter((t) => interKind(t) === 'mutual');
     const comicHead = comicOn ? ['comic', `${a.story.length} panels`, ...(a.layout || []), 'narrow gutters'] : [];
     const comicTail = comicOn ? ['consistent character design', 'same characters in every panel', 'consistent faces', 'no text'] : [];
     const common = { key: 'common', label: comicOn ? 'общее · комикс' : 'общее', who: '', lead: '',
-        tags: [...base, ...noInter(sh), ...comicHead, ...placeTags, ...noInter(atmo), ...(comicOn ? [] : shotTags), ...comicTags, ...comicTail] };
+        tags: [...base, ...noInter(sh), ...comicHead, ...placeTags, ...noInter(envTags), ...(comicOn ? [] : shotTags), ...comicTags, ...comicTail] };
 
     // Теги роли позы идут в самом конце блока. Взаимодействия `mutual#` встают в блоки всех, у кого есть роль (или «свободны» в пустой позе)
     const roleTags = (p) => {
@@ -572,7 +587,7 @@ export function buildScene() {
         warnings,
         cardRoles,
         summary,
-        sceneInfo: { pose: st.pose, place: st.place || '', shot: st.shot || '', details: atmo, charDetails: Object.fromEntries(cast.map((p) => [p.letter, p.details])), chars: charIds, comic: comicOn ? a.story.length : 0 },
+        sceneInfo: { pose: st.pose, shot: st.shot || '', env, charDetails: Object.fromEntries(cast.map((p) => [p.letter, p.details])), chars: charIds, comic: comicOn ? a.story.length : 0 },
     };
 }
 
@@ -592,7 +607,7 @@ let chipEditor = null;    // где открыт ввод своего чипа:
 let secMenuOpen = false;  // открыто ли меню «Разделы» (категории)
 
 const POSE_SEC = { id: 'pose', title: 'Поза и кадр', en: 'POSE & FRAME' };
-const ATMO_SEC = { id: 'atmo', title: 'Атмосфера', en: 'ATMOSPHERE' };
+const ENV_SEC = { id: 'env', title: 'Сцена', en: 'SCENE' };
 
 function st() {
     return getSettings().scene;
@@ -609,25 +624,26 @@ function isCharOpen(i) {
     return v === undefined ? i === 0 : Boolean(v);
 }
 
-/** Какой «хозяин» у блока категорий: номер персонажа или 'atmo' (временная «Атмосфера»). */
+/** Какой «хозяин» у блока категорий: номер персонажа или 'env' (раздел «Сцена»). */
 function ownerOf(el) {
-    return el.dataset.owner === ATMO_OWNER ? ATMO_OWNER : Number(el.dataset.owner);
+    return el.dataset.owner === ENV_OWNER ? ENV_OWNER : Number(el.dataset.owner);
 }
 
-/** Встроенные чипы категории (для «Атмосферы» — её собственный список). */
+/** Встроенные чипы категории (деталей персонажа или раздела «Сцена»). */
 function builtinOf(group) {
-    return group === ATMO ? data.atmo : (data.detGroups[group] || []);
+    return data.detGroups[group] || data.envGroups[group] || [];
 }
 
 /** Что выбрано в категории у хозяина блока (копия, можно менять). */
 function getSel(owner, group) {
-    if (owner === ATMO_OWNER) return [...st().atmo];
+    if (owner === ENV_OWNER) return [...(st().env[group] || [])];
     return [...(st().chars[owner]?.sel?.[group] || [])];
 }
 
 function setSel(owner, group, list) {
-    if (owner === ATMO_OWNER) {
-        st().atmo = list;
+    if (owner === ENV_OWNER) {
+        if (list.length) st().env[group] = list;
+        else delete st().env[group];
         return;
     }
     const card = st().chars[owner];
@@ -638,13 +654,13 @@ function setSel(owner, group, list) {
 }
 
 function isGroupOpen(owner, group) {
-    if (owner === ATMO_OWNER) return Boolean(st().ui.groups[ATMO]);
+    if (owner === ENV_OWNER) return Boolean(st().ui.groups[group]);
     return Boolean(st().chars[owner]?.grp?.[group]);
 }
 
 function setGroupOpen(owner, group, open) {
-    if (owner === ATMO_OWNER) {
-        st().ui.groups[ATMO] = open;
+    if (owner === ENV_OWNER) {
+        st().ui.groups[group] = open;
         return;
     }
     const card = st().chars[owner];
@@ -656,7 +672,7 @@ function setGroupOpen(owner, group, open) {
 
 /** Сколько всего выбрано в категории у всех персонажей (цифра в меню «Разделы»). */
 function totalSel(group) {
-    if (group === ATMO) return st().atmo.length;
+    if (data.envGroups[group]) return st().env[group]?.length || 0;
     return st().chars.reduce((sum, c) => sum + (c.sel?.[group]?.length || 0), 0);
 }
 
@@ -713,12 +729,6 @@ function updatePoseLabel() {
         chip.hidden = st().cat === 'all';
         chip.textContent = cat ? `${cat.label} ✕` : '';
     }
-}
-
-function placeOptions() {
-    const cur = st().place;
-    return `<option value="">${NO_PLACE_LABEL}</option>`
-        + Object.keys(data.sets).map((k) => `<option value="${escapeHtml(k)}" ${k === cur ? 'selected' : ''}>${escapeHtml(k)}</option>`).join('');
 }
 
 function shotOptions() {
@@ -811,7 +821,7 @@ function renderGroupEverywhere(group) {
 
 function lockBtn(key) {
     const on = Boolean(st().locks[key]);
-    return `<button type="button" class="chm-lock${on ? ' chm-active' : ''}" data-lock="${key}" aria-pressed="${on}" title="Закреплённое при рандоме не трогаем"><i class="fa-solid ${on ? 'fa-lock' : 'fa-lock-open'}"></i></button>`;
+    return `<button type="button" class="chm-lock${on ? ' chm-active' : ''}" data-lock="${key}" aria-pressed="${on}" title="Не менять при «Случайной сцене»"><i class="fa-solid ${on ? 'fa-lock' : 'fa-lock-open'}"></i></button>`;
 }
 
 // ----- «Персонажи» -----
@@ -927,7 +937,7 @@ function renderComicRow() {
 // ----- Разделы -----
 
 function isSecHidden(id) {
-    return id === 'atmo' && isHidden(ATMO);
+    return id === 'env' && Object.keys(data.envGroups).every(isHidden);   // раздел прячется, когда скрыты все его категории
 }
 
 function sectionHtml(sec, body) {
@@ -949,12 +959,12 @@ function anyGroupOpen() {
     for (let i = 0; i < st().chars.length; i++) {
         if (isCharOpen(i) && cats.some((g) => isGroupOpen(i, g))) return true;
     }
-    return !isHidden(ATMO) && isSecOpen('atmo') && isGroupOpen(ATMO_OWNER, ATMO);
+    return !isSecHidden('env') && isSecOpen('env') && Object.keys(data.envGroups).some((g) => !isHidden(g) && isGroupOpen(ENV_OWNER, g));
 }
 
 function anySectionOpen() {
     if (st().chars.some((_, i) => isCharOpen(i))) return true;
-    return isSecOpen('pose') || (!isHidden(ATMO) && isSecOpen('atmo'));
+    return isSecOpen('pose') || (!isSecHidden('env') && isSecOpen('env'));
 }
 
 /** Подпись кнопки сворачивания — как в «Персонаже»: «Свернуть всё» → «Свернуть разделы» → «Развернуть разделы». */
@@ -994,11 +1004,11 @@ function collapseStep() {
     } else if (anySectionOpen()) {
         s.chars.forEach((c) => { c.open = false; });
         s.ui.open.pose = false;
-        s.ui.open.atmo = false;
+        s.ui.open.env = false;
     } else {
         s.chars.forEach((c) => { c.open = true; });
         s.ui.open.pose = true;
-        s.ui.open.atmo = true;
+        s.ui.open.env = true;
     }
     saveSettings();
     applyOpenStates();
@@ -1017,8 +1027,8 @@ function renderSecMenu() {
     menu.innerHTML = `
         ${Object.keys(data.detGroups).map((g) => item(g, g, totalSel(g))).join('')}
         <div class="chm-secmenu-sep"></div>
-        ${item(ATMO, 'Атмосфера (временный раздел)', totalSel(ATMO))}
-        <div class="chm-set-hint">Скрывает категории у всех персонажей сразу. Скрытая категория в промте не участвует, цифра — сколько в ней выбрано у всех. Сами разделы персонажей скрыть нельзя — для этого есть ✕</div>`;
+        ${Object.keys(data.envGroups).map((g) => item(g, g, totalSel(g))).join('')}
+        <div class="chm-set-hint">Скрывает категории у всех персонажей сразу, а нижние четыре — в разделе «Сцена». Скрытая категория в промте не участвует, цифра — сколько в ней выбрано. Сами разделы персонажей скрыть нельзя — для этого есть ✕</div>`;
     menu.hidden = !secMenuOpen;
     col.querySelector('.chm-scene-eye')?.setAttribute('aria-expanded', String(secMenuOpen));
 }
@@ -1104,10 +1114,6 @@ function colHtml() {
                 </div>
             </div>
             <div class="chm-frame-cell">
-                <div class="chm-frame-label"><i class="fa-solid fa-location-dot"></i> Место ${lockBtn('place')}</div>
-                <select class="text_pole chm-scene-place" title="«${NO_PLACE_LABEL}» — у многих поз есть своё место. Выбранное здесь перебьёт место позы.">${placeOptions()}</select>
-            </div>
-            <div class="chm-frame-cell">
                 <div class="chm-frame-label"><i class="fa-solid fa-camera"></i> Ракурс ${lockBtn('shot')}</div>
                 <select class="text_pole chm-scene-shot">${shotOptions()}</select>
             </div>
@@ -1121,6 +1127,7 @@ function colHtml() {
                 <div class="chm-scene-poses" role="listbox" aria-label="Поза"></div>
             </div>
         </div>
+        <div class="chm-set-hint">Место теперь в разделе «Сцена»</div>
         <div class="chm-comic-row">
             <label class="chm-switch">
                 <input type="checkbox" class="chm-comic-toggle">
@@ -1131,14 +1138,17 @@ function colHtml() {
         </div>
         <div class="chm-set-hint chm-comic-hint"></div>`;
 
-    const atmo = `
-        <div class="chm-set-hint">Временный раздел до этапа 9 (конструктор сцены): выбранное идёт в общий блок промта</div>
-        <div class="chm-scene-groups">${groupHtml(ATMO_OWNER, ATMO)}</div>`;
+    const env = `
+        <div class="chm-details-head">
+            <span class="chm-set-hint">Сеттинг, локация, обстановка и атмосфера идут в общий блок промта. Если выбран хоть один тег, место из позы не используется</span>
+            ${lockBtn('env')}
+        </div>
+        <div class="chm-scene-groups">${Object.keys(data.envGroups).map((g) => groupHtml(ENV_OWNER, g)).join('')}</div>`;
 
     return `
         <div class="chm-scene-bar">
             <button type="button" class="chm-btn chm-scene-roll" title="Перебросить всё, что не закреплено замочком"><i class="fa-solid fa-dice"></i> Случайная сцена</button>
-            <button type="button" class="chm-btn chm-scene-reset" title="Сбросить место, ракурс, детали всех персонажей и атмосферу (поза остаётся)"><i class="fa-solid fa-rotate-left"></i> Очистить</button>
+            <button type="button" class="chm-btn chm-scene-reset" title="Сбросить ракурс, сцену и детали всех персонажей (поза остаётся)"><i class="fa-solid fa-rotate-left"></i> Очистить</button>
         </div>
         <div class="chm-scene-tools">
             <button type="button" class="chm-btn chm-scene-collapse"></button>
@@ -1157,7 +1167,7 @@ function colHtml() {
         </div>
         <div class="chm-set-hint">Роли идут по порядку разделов: первый актив, второй пассив, третий (если у позы есть третий). Остальные просто присутствуют в кадре. У позы «— пусто —» ролей нет: в сцене те, у кого заполнена карточка или выбраны детали. «Имя в промте» — латиницей, например Veyne: нужно, чтобы панели комикса ссылались на персонажей. У персонажа из «Моих» подставляется его имя, если оно латиницей.</div>
         ${sectionHtml(POSE_SEC, pose)}
-        ${sectionHtml(ATMO_SEC, atmo)}
+        ${sectionHtml(ENV_SEC, env)}
 `;
 }
 
@@ -1247,7 +1257,8 @@ function pick(list) {
 /**
  * «Случайная сцена»: перебрасывает всё, что не закреплено замочком.
  * Поза — из текущего списка («— пусто —» не берём), поза с третьим — только когда у карточки C кто-то есть;
- * ракурс — без «обрезает…»; у каждого персонажа 2–5 своих деталей (замок персонажа держит).
+ * ракурс — без «обрезает…»; в «Сцене» локация и атмосфера (сеттинг только руками), замок раздела держит;
+ * у каждого персонажа 2–5 своих деталей (замок персонажа держит).
  */
 function rollScene() {
     const s = st();
@@ -1258,19 +1269,27 @@ function rollScene() {
         const pool = filteredPoses().filter((n) => !data.poses[n].empty && !(data.poses[n].third && !cardFilled(s.chars[2])));
         if (pool.length) s.pose = pick(pool);
     }
-    if (!L.place) {
-        // у позы своё место — оставляем «как у позы», иначе случайное из списка
-        const own = data.poses[s.pose]?.place;
-        s.place = own && own.length ? '' : pick(Object.keys(data.sets));
-    }
     if (!L.shot) {
         const keys = Object.keys(data.shots);
         const pool = keys.filter((k) => !k.includes('обрезает'));
         const key = pick(pool.length ? pool : keys);
         s.shot = key === keys[0] ? '' : key;
     }
+    // Сцена: бросаем локацию и атмосферу (сеттинг и обстановку не трогаем). Если у позы своё место, локацию и атмосферу очищаем — работает место позы
+    if (!L.env) {
+        const own = data.poses[s.pose]?.place;
+        for (const [g, [lo, hi]] of Object.entries(ENV_ROLL)) {
+            if (isHidden(g)) continue;
+            const pool = data.envGroups[g] || [];
+            const want = own && own.length ? 0 : Math.min(lo + Math.floor(Math.random() * (hi - lo + 1)), pool.length);
+            const chosen = new Set();
+            while (chosen.size < want) chosen.add(pick(pool));
+            if (chosen.size) s.env[g] = [...chosen];
+            else delete s.env[g];
+        }
+    }
     // Детали: у каждого персонажа свои, 2–5 встроенных чипов из его видимых категорий; замок персонажа держит.
-    // Бросаем тем, кто в сцене (по роли или с заполненной карточкой); в пустой позе — всем карточкам. Свои чипы рандом не берёт, «Атмосферу» не трогает
+    // Бросаем тем, кто в сцене (по роли или с заполненной карточкой); в пустой позе — всем карточкам. Свои чипы рандом не берёт
     const a = data.poses[s.pose];
     const cats = Object.keys(data.detGroups).filter((g) => !isHidden(g));
     s.chars.forEach((card, i) => {
@@ -1511,7 +1530,10 @@ function onClick(e) {
             c.sel[g] = c.sel[g].filter((x) => x !== d);
             if (!c.sel[g].length) delete c.sel[g];
         }
-        if (g === ATMO) s.atmo = s.atmo.filter((x) => x !== d);
+        if (s.env[g]) {
+            s.env[g] = s.env[g].filter((x) => x !== d);
+            if (!s.env[g].length) delete s.env[g];
+        }
         renderGroupEverywhere(g);
         renderSecMenu();
         save();
@@ -1554,9 +1576,8 @@ function onClick(e) {
     }
 
     if (t.closest('.chm-scene-reset')) {
-        s.place = '';
         s.shot = '';
-        s.atmo = [];
+        s.env = {};
         s.chars.forEach((c) => { c.sel = {}; });
         renderCol();
         save();
@@ -1603,10 +1624,7 @@ function onInput(e) {
 
 function onChange(e) {
     if (!data) return;
-    if (e.target.closest('.chm-scene-place')) {
-        st().place = e.target.value;
-        save();
-    } else if (e.target.closest('.chm-scene-shot')) {
+    if (e.target.closest('.chm-scene-shot')) {
         st().shot = e.target.value;
         save();
     } else if (e.target.closest('.chm-slot-src')) {

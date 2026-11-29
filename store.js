@@ -81,17 +81,17 @@ export const DEFAULT_SETTINGS = Object.freeze({
     sceneEnabled: false,
     sceneSplit: true,        // NovelAI напрямую получает сцену блоками по персонажам (общее + по блоку на каждого)
     mode: 'character',       // 'character' | 'scene' (сцена — только при включённом тумблере)
-    // Последний выбор в режиме «Сцена»: категория поз, поза, место, ракурс, атмосфера (временный раздел), строка поиска
+    // Последний выбор в режиме «Сцена»: категория поз, поза, ракурс, строка поиска; env — раздел «Сцена» { 'Сеттинг': [...], 'Локация': [...], 'Обстановка': [...], 'Атмосфера': [...] }
     // chars: персонажи сцены (карточка: src, имя, пол + sel — её детали по категориям, lock, open); locks: что рандом не трогает (у деталей замок свой на каждого персонажа)
     scene: {
-        cat: 'all', pose: '', place: '', shot: '', atmo: [], q: '',   // pose '' → при первом входе встанет «— пусто —»
+        cat: 'all', pose: '', shot: '', env: {}, q: '',   // pose '' → при первом входе встанет «— пусто —»
         comic: true,             // у позы с сюжетом страница рисуется комиксом (панели = кадры сюжета)
         slots: {
             A: { src: '', charId: '', text: '', gender: '', name: '' },   // name — «Имя в промте» (на него ссылаются панели комикса)
             B: { src: '', charId: '', text: '', gender: '', name: '' },
             C: { src: '', charId: '', text: '', gender: '', name: '' },
         },
-        locks: { pose: false, place: false, shot: false },
+        locks: { pose: false, shot: false, env: false },
         // каркас (6б): какие разделы и группы деталей развёрнуты / скрыты и свои чипы по группам деталей
         ui: { open: {}, groups: {}, hidden: {} },
         customChips: {},
@@ -142,7 +142,7 @@ export function getSettings() {
     if (typeof s.ownTags !== 'string') s.ownTags = '';
     // Режим «Сцена» живёт только при включённом тумблере
     if (!s.sceneEnabled || s.mode !== 'scene') s.mode = 'character';
-    if (!Array.isArray(s.scene.atmo)) s.scene.atmo = [];
+    if (!s.scene.env || typeof s.scene.env !== 'object') s.scene.env = {};
     return s;
 }
 

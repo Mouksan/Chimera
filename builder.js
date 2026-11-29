@@ -180,6 +180,7 @@ export const GENDER_FROM_CHAR = {
     m: { key: '1boy', ru: 'мужской (из карточки)', en: '1boy' },
     f: { key: '1girl', ru: 'женский (из карточки)', en: '1girl' },
     x: { key: '1girl, futanari', ru: 'футанари (из карточки)', en: '1girl, futanari' },
+    p: { key: '1boy, pussyboy', ru: 'пуссибой (из карточки)', en: '1boy, pussyboy' },
 };
 
 /**

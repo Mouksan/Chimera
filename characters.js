@@ -19,6 +19,7 @@ export const GENDERS = [
     { key: 'm', icon: '♂', label: 'парень' },
     { key: 'f', icon: '♀', label: 'девушка' },
     { key: 'x', icon: '⚥', label: 'футанари' },
+    { key: 'p', icon: '⚥', label: 'пуссибой' },
     { key: '', icon: '', label: 'не указан' },
 ];
 
@@ -77,7 +78,7 @@ export function picsOf(c) {
 /** Пол из сборки: тег пола в каталоге главнее, футанари поверх «женского» не сбиваем. */
 function deriveGender(build, prev = '') {
     const g = db ? currentGender(db, build) : null;
-    if (g === 'm') return 'm';
+    if (g === 'm') return prev === 'p' ? 'p' : 'm';
     if (g === 'f') return prev === 'x' ? 'x' : 'f';
     return prev || '';
 }

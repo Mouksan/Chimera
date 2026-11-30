@@ -15,6 +15,9 @@
 // Конструктор позы (10): переключатель «Конструктор / Готовая поза». В «Конструкторе» поза = тело каждого персонажа (категории «Положение тела»,
 // «Ноги», «Голова и взгляд» в его разделе) + раздел «Взаимодействие»: действия с участниками («кто → кому»): общий тег в общий блок,
 // source# / target# / mutual# — в блоки участников. Роль (актив / пассив / обоюдно) считается из действий. Готовые позы не меняются.
+// Редакторы (11): ручная правка промта — правки поверх сборки (убрала / добавила теги в блоке), живут до пересборки («Случайная сцена», «Очистить»);
+// карандаш у готовой позы — окно правки (название, категория, теги, панели комикса): «Заменить» (оригинал в данных цел, есть «Вернуть оригинал»)
+// или «Сохранить копию». Правки поз лежат в настройках (poseEdits, userPoses).
 // Поза «— пусто —» — без ролей и тегов позы: на ней пробуют конструктор. Поза выбирается из «Библиотеки» (выпадающая панель).
 // Комикс: у поз с сюжетом (story) страница рисуется одной картинкой — панели это кадры сюжета (теговый формат, как в
 // генераторе поз: comic, N panels, раскладка позы, «panel i: кто, теги кадра»). Имена персонажей берутся из слотов.
@@ -149,6 +152,7 @@ function prepare(raw) {
     }
     return {
         ...raw,
+        origPoses: raw.poses,   // оригиналы каталога; data.poses = оригиналы + правки и копии из настроек (rebuildPoses)
         names,
         hay,
         counts,
@@ -191,6 +195,112 @@ function isHidden(id) {
 }
 
 /** Привести сохранённый выбор в порядок: что-то могли убрать из каталога. */
+const POSE_WHO = ['', 'A', 'B', 'C', 'AB'];   // у кого панель комикса: все / A / B / C / A и B (как в каталоге)
+
+function tagKey(t) {
+    return String(t).trim().toLowerCase();
+}
+
+/** Список строк без пустых и повторов (без учёта регистра). */
+function cleanList(x) {
+    const seen = new Set();
+    const out = [];
+    for (const t of Array.isArray(x) ? x : []) {
+        const v = typeof t === 'string' ? t.trim() : '';
+        if (v && !seen.has(tagKey(v))) {
+            seen.add(tagKey(v));
+            out.push(v);
+        }
+    }
+    return out;
+}
+
+/** Поза в каноническом виде (как в каталоге): списки тегов, флаги, панели комикса. */
+function cleanPose(raw, base) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const out = {
+        c: CATS.some((c) => c.id === r.c && c.id !== 'all') ? r.c : (base?.c || 'arch'),
+        sh: cleanList(r.sh), top: cleanList(r.top), bot: cleanList(r.bot), cam: cleanList(r.cam),
+    };
+    for (const k of ['third', 'place', 'layout']) {
+        const list = cleanList(r[k]);
+        if (list.length) out[k] = list;
+    }
+    if (r.one) out.one = 1;
+    if (r.soft) out.soft = 1;
+    const story = (Array.isArray(r.story) ? r.story : [])
+        .map((pn) => [POSE_WHO.includes(pn?.[0]) ? pn[0] : '', String(pn?.[1] || '').trim()])
+        .filter((pn) => pn[1]);
+    if (story.length) out.story = story;
+    return out;
+}
+
+/** «Название» → «Название (2)», «Название (2)» → «Название (3)», пока имя занято. */
+function uniqueName(name, taken) {
+    let nm = String(name || '').trim().slice(0, 80) || 'Без названия';
+    while (taken.has(nm)) {
+        const m = nm.match(/^(.*) \((\d+)\)$/);
+        nm = m ? `${m[1]} (${Number(m[2]) + 1})` : `${nm} (2)`;
+    }
+    return nm;
+}
+
+/**
+ * Каталог поз = оригиналы + твои правки (poseEdits: «Заменить») + твои копии (userPoses: «Сохранить копию», стоят сразу за оригиналом).
+ * Пересобираем data.poses / names / hay / counts; оригинал в data/scene.json не меняется.
+ */
+function rebuildPoses() {
+    const s = st();
+    const orig = data.origPoses;
+    // чистим сохранённое: правки только у существующих оригиналов, имена уникальны
+    const edits = {};
+    const taken = new Set(Object.keys(orig).filter((k) => !(s.poseEdits && s.poseEdits[k])));
+    for (const k of Object.keys(orig)) {
+        const e = s.poseEdits && s.poseEdits[k];
+        if (!e || typeof e !== 'object') continue;
+        const name = uniqueName(typeof e.name === 'string' && e.name.trim() ? e.name : k, taken);
+        taken.add(name);
+        edits[k] = { name, pose: cleanPose(e.pose, orig[k]) };
+    }
+    s.poseEdits = edits;
+    const copies = {};
+    for (const [k, v] of Object.entries(s.userPoses && typeof s.userPoses === 'object' ? s.userPoses : {})) {
+        if (!v || typeof v !== 'object') continue;
+        const name = uniqueName(k, taken);
+        taken.add(name);
+        copies[name] = { from: orig[v.from] ? v.from : '', pose: cleanPose(v.pose) };
+    }
+    s.userPoses = copies;
+
+    const poses = {};
+    const copiesOf = {};
+    for (const [k, v] of Object.entries(copies)) (copiesOf[v.from] = copiesOf[v.from] || []).push(k);
+    for (const k of Object.keys(orig)) {
+        const e = edits[k];
+        poses[e ? e.name : k] = e ? { ...e.pose, mod: 'edited', orig: k } : { ...orig[k], orig: k };
+        for (const c of copiesOf[k] || []) poses[c] = { ...copies[c].pose, mod: 'copy', orig: k };
+    }
+    for (const c of copiesOf[''] || []) poses[c] = { ...copies[c].pose, mod: 'copy', orig: '' };
+    data.poses = poses;
+    data.names = Object.keys(poses);
+    data.hay = new Map(data.names.map((n) => [n, normQuery(`${n} ${(poses[n].sh || []).join(' ')}`)]));
+    const counts = { all: data.names.length };
+    for (const n of data.names) counts[poses[n].c] = (counts[poses[n].c] || 0) + 1;
+    data.counts = counts;
+}
+
+function normSceneEdits(st) {
+    const edits = {};
+    for (const k of ['common', ...LETTERS.map((l) => l.toLowerCase())]) {
+        const e = st.edits && st.edits[k];
+        if (!e) continue;
+        const add = cleanList(e.add);
+        const del = cleanList(e.del);
+        if (add.length || del.length) edits[k] = { add, del };
+    }
+    st.edits = edits;
+}
+
 function normSel(rawSel) {
     const out = {};
     for (const g of Object.keys(data.detGroups)) {
@@ -204,6 +314,10 @@ function normSel(rawSel) {
 
 function normalizeState() {
     const st = getSettings().scene;
+    if (!st.poseEdits || typeof st.poseEdits !== 'object') st.poseEdits = {};
+    if (!st.userPoses || typeof st.userPoses !== 'object') st.userPoses = {};
+    rebuildPoses();      // каталог поз с твоими правками и копиями — до проверки выбранной позы
+    normSceneEdits(st);  // правки промта
     if (!CATS.some((c) => c.id === st.cat)) st.cat = 'all';
     // Этап 10, один раз: режим позы. Кто стоял на «— пусто —» (или пришёл с этапа 7), встаёт в «Конструктор»; с настоящей готовой позой — «Готовая поза»
     if (st.v10 !== true) {
@@ -594,8 +708,22 @@ export function buildScene() {
         removed += safe.removed;
         return safe.tags;
     };
-    const commonTags = clean(common.tags, false);
-    const personBlocks = people.map((p) => ({ key: p.key, label: p.label, who: p.who, lead: leadFor(p.gender), tags: clean(p.tags, true) }));
+    const commonAuto = clean(common.tags, false);
+    const personAuto = people.map((p) => clean(p.tags, true));
+    // Ручные правки поверх сборки: убранные теги остаются убранными, добавленные — в конец блока; возрастные теги вычищаются снова
+    // adult в блоке персонажа вшит: убрать его правкой нельзя (protect)
+    const edited = (key, auto, keepInter, protect = []) => {
+        const e = st.edits && st.edits[key];
+        if (!e || (!e.add.length && !e.del.length)) return auto;
+        const keep = new Set(protect.map(tagKey));
+        const del = new Set(e.del.map(tagKey).filter((k) => !keep.has(k)));
+        const out = [...auto.filter((t) => !del.has(tagKey(t))), ...e.add];
+        const safe = stripUnsafeTags(cleanTags(out, keepInter));
+        removed += safe.removed;
+        return safe.tags;
+    };
+    const commonTags = edited('common', commonAuto, false);
+    const personBlocks = people.map((p, i) => ({ key: p.key, label: p.label, who: p.who, lead: leadFor(p.gender), tags: edited(p.key, personAuto[i], true, [adultFor(p.eg)]) }));
 
     // Склеенный промт (Наистера, таверна, разбивка выключена): общее первым, потом персонажи; `#`-тегов и boy/girl нет
     const seen = new Set();
@@ -610,9 +738,13 @@ export function buildScene() {
     }
 
     // Что показываем в карточке: при разбивке — как увидит NovelAI (с boy/girl и #-тегами), иначе — склейка по блокам
-    const parts = split
-        ? [{ ...common, tags: commonTags }, ...personBlocks]
-        : [{ ...common, tags: commonTags }, ...personBlocks.map((p) => ({ ...p, lead: '', tags: noInter(p.tags) }))];
+    // auto — что собрала сборка до твоих правок (то, с чем сравнивается поле правки), edit — правки блока
+    const parts = [
+        { ...common, tags: commonTags, auto: commonAuto, edit: (st.edits && st.edits.common) || null },
+        ...personBlocks.map((p, i) => (split
+            ? { ...p, auto: personAuto[i], edit: (st.edits && st.edits[p.key]) || null }
+            : { ...p, lead: '', tags: noInter(p.tags), auto: noInter(personAuto[i]), edit: (st.edits && st.edits[p.key]) || null })),
+    ];
 
     const warnings = [];
     if (girls && !free) warnings.push('Готовые позы написаны для пар ♂♂: в смешанных составах теги роли могут не подходить');
@@ -665,6 +797,7 @@ export function currentSceneBuilt() {
 // ---------- Экран режима ----------
 
 let col = null;       // левая колонка: разделы персонажей, «Поза и кадр», «Атмосфера»
+let pEdit = false;     // включён режим «Править» на карточке промта
 let side = null;      // кусок правой колонки: промт сцены
 let onSceneChange = () => {};
 let renderedOnce = false;
@@ -774,9 +907,10 @@ function filteredPoses() {
 
 function poseButton(name) {
     const a = data.poses[name];
+    const mark = a.mod === 'edited' ? '<span class="chm-pose-badge">изм.</span>' : (a.mod === 'copy' ? '<span class="chm-pose-badge">моя</span>' : '');
     const badge = a.third ? '<span class="chm-pose-badge">3 перс.</span>' : (a.one ? '<span class="chm-pose-badge">соло</span>' : '');
     const on = name === st().pose;
-    return `<button type="button" class="chm-pose${on ? ' chm-active' : ''}" data-pose="${escapeHtml(name)}" role="option" aria-selected="${on}"><span class="chm-pose-name">${escapeHtml(name)}</span>${badge}</button>`;
+    return `<button type="button" class="chm-pose${on ? ' chm-active' : ''}" data-pose="${escapeHtml(name)}" role="option" aria-selected="${on}"><span class="chm-pose-name">${escapeHtml(name)}</span>${mark}${badge}<span class="chm-pose-edit" role="button" tabindex="0" title="Править позу" aria-label="Править позу"><i class="fa-solid fa-pen"></i></span></button>`;
 }
 
 /** Активная поза в видимой части списка (вручную: scrollIntoView прокручивает ВСЕ родительские контейнеры). */
@@ -1163,6 +1297,157 @@ export function isSceneOverlayOpen() {
     return libOpen || secMenuOpen || Boolean(chipEditor);
 }
 
+/** Окно правки готовой позы: название, категория, списки тегов, панели комикса. «Заменить» / «Сохранить копию» / «Вернуть оригинал» / «Удалить». */
+function openPoseEditor(key) {
+    const a = data?.poses[key];
+    const win = document.querySelector('#chm-overlay .chm-window');
+    if (!a || !win) return;
+    win.querySelector('.chm-pose-modal')?.remove();
+    const fieldArea = (f, label, rows = 2) => `
+            <label class="chm-pe-field"><span class="chm-pe-lab">${label}</span>
+                <textarea class="text_pole chm-pe-area" data-f="${f}" rows="${rows}" spellcheck="false" autocomplete="off">${escapeHtml((a[f] || []).join(', '))}</textarea>
+            </label>`;
+    const whoLabel = { '': 'Все', A: 'A', B: 'B', C: 'C', AB: 'A и B' };
+    const wrap = document.createElement('div');
+    wrap.className = 'chm-modal-wrap chm-pose-modal';
+    wrap.innerHTML = `
+        <div class="chm-modal chm-modal-wide chm-pe" role="dialog" aria-label="Правка позы">
+            <div class="chm-modal-head">
+                <span class="chm-modal-title"><i class="fa-solid fa-pen"></i> Поза: ${escapeHtml(key)}</span>
+                <button type="button" class="chm-icon-btn chm-modal-close" title="Закрыть"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="chm-pe-body">
+                <label class="chm-pe-field"><span class="chm-pe-lab">Название</span>
+                    <input type="text" class="text_pole chm-pe-name" maxlength="80" value="${escapeHtml(key)}" spellcheck="false" autocomplete="off">
+                </label>
+                <label class="chm-pe-field"><span class="chm-pe-lab">Категория</span>
+                    <select class="text_pole chm-pe-cat">${CATS.filter((c) => c.id !== 'all').map((c) => `<option value="${c.id}" ${c.id === a.c ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}</select>
+                </label>
+                ${fieldArea('sh', 'Общие теги', 3)}
+                ${fieldArea('top', 'Теги актива (source)')}
+                ${fieldArea('bot', 'Теги пассива (target)')}
+                ${fieldArea('third', 'Теги третьего')}
+                ${fieldArea('cam', 'Ракурс')}
+                ${fieldArea('place', 'Место')}
+                <div class="chm-pe-checks">
+                    <label class="checkbox_label"><input type="checkbox" class="chm-pe-one" ${a.one ? 'checked' : ''}><span>Один персонаж</span></label>
+                    <label class="checkbox_label"><input type="checkbox" class="chm-pe-soft" ${a.soft ? 'checked' : ''}><span>Без тега sex</span></label>
+                </div>
+                <div class="chm-pe-lab">Панели комикса</div>
+                <div class="chm-pe-panels"></div>
+                <button type="button" class="chm-btn chm-pe-addpanel">＋ Добавить панель</button>
+                ${fieldArea('layout', 'Раскладка (теги)')}
+                <div class="chm-set-hint">Теги через запятую. Взаимодействия: source#sex, target#sex, mutual#kiss. Теги про возраст вычищаются</div>
+            </div>
+            <div class="chm-modal-foot chm-pe-foot">
+                <span class="chm-pe-foot-l">
+                    ${a.mod === 'edited' ? '<button type="button" class="chm-btn chm-pe-restore">Вернуть оригинал</button>' : ''}
+                    ${a.mod === 'copy' ? '<button type="button" class="chm-btn chm-pe-delete">Удалить</button>' : ''}
+                </span>
+                <span class="chm-pe-foot-r">
+                    <button type="button" class="chm-btn chm-modal-close">Отмена</button>
+                    <button type="button" class="chm-btn chm-pe-copy">Сохранить копию</button>
+                    <button type="button" class="chm-btn chm-btn-accent chm-pe-replace">Заменить</button>
+                </span>
+            </div>
+        </div>`;
+    win.appendChild(wrap);
+
+    let panels = (a.story || []).map((pn) => [pn[0], pn[1]]);
+    const box = wrap.querySelector('.chm-pe-panels');
+    const drawPanels = () => {
+        box.innerHTML = panels.length ? panels.map(([who, text], i) => `
+            <div class="chm-pe-panel" data-i="${i}">
+                <span class="chm-pe-pn">${i + 1}</span>
+                <select class="text_pole chm-pe-who" aria-label="Кто">${POSE_WHO.map((w) => `<option value="${w}" ${w === who ? 'selected' : ''}>${whoLabel[w]}</option>`).join('')}</select>
+                <textarea class="text_pole chm-pe-ptext" rows="2" spellcheck="false" placeholder="Текст панели (теги через запятую)">${escapeHtml(text)}</textarea>
+                <span class="chm-pe-ptools">
+                    <button type="button" class="chm-btn chm-pe-pup" title="Выше" aria-label="Выше" ${i === 0 ? 'disabled' : ''}>↑</button>
+                    <button type="button" class="chm-btn chm-pe-pdown" title="Ниже" aria-label="Ниже" ${i === panels.length - 1 ? 'disabled' : ''}>↓</button>
+                    <button type="button" class="chm-btn chm-pe-pdel" title="Убрать панель" aria-label="Убрать панель">✕</button>
+                </span>
+            </div>`).join('') : '<div class="chm-set-hint">Панелей нет: у позы одна картинка</div>';
+    };
+    const syncPanels = () => {
+        panels = [...box.querySelectorAll('.chm-pe-panel')].map((el) => [el.querySelector('.chm-pe-who').value, el.querySelector('.chm-pe-ptext').value]);
+    };
+    drawPanels();
+
+    const collect = () => {
+        syncPanels();
+        const val = (f) => splitList(wrap.querySelector(`[data-f="${f}"]`).value);
+        return cleanPose({
+            c: wrap.querySelector('.chm-pe-cat').value,
+            sh: val('sh'), top: val('top'), bot: val('bot'), third: val('third'), cam: val('cam'), place: val('place'), layout: val('layout'),
+            one: wrap.querySelector('.chm-pe-one').checked, soft: wrap.querySelector('.chm-pe-soft').checked,
+            story: panels,
+        }, a);
+    };
+    const close = () => wrap.remove();
+    const done = (newKey, msg) => {
+        rebuildPoses();
+        const s = st();
+        s.pose = data.poses[newKey] ? newKey : (data.names[0] || '');
+        renderPoseList();
+        updatePoseLabel();
+        renderChars();
+        renderComicRow();
+        save();
+        close();
+        if (msg) window.toastr?.success(msg, 'Chimera');
+    };
+    // имена занятых поз (кроме той, которую правим «на месте»)
+    const takenNames = (except) => new Set(data.names.filter((n) => n !== except));
+
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
+    wrap.querySelectorAll('.chm-modal-close').forEach((b) => b.addEventListener('click', close));
+    wrap.addEventListener('click', (e) => {
+        const t = e.target;
+        const s = st();
+        const row = t.closest('.chm-pe-panel');
+        if (t.closest('.chm-pe-addpanel')) {
+            syncPanels();
+            panels.push(['', '']);
+            drawPanels();
+        } else if (row && t.closest('.chm-pe-pdel')) {
+            syncPanels();
+            panels.splice(Number(row.dataset.i), 1);
+            drawPanels();
+        } else if (row && (t.closest('.chm-pe-pup') || t.closest('.chm-pe-pdown'))) {
+            syncPanels();
+            const i = Number(row.dataset.i);
+            const j = t.closest('.chm-pe-pup') ? i - 1 : i + 1;
+            if (j >= 0 && j < panels.length) [panels[i], panels[j]] = [panels[j], panels[i]];
+            drawPanels();
+        } else if (t.closest('.chm-pe-replace')) {
+            const pose = collect();
+            const want = wrap.querySelector('.chm-pe-name').value;
+            const name = uniqueName(want, takenNames(key));
+            if (a.mod === 'copy') {
+                const from = s.userPoses[key]?.from || '';
+                delete s.userPoses[key];
+                s.userPoses[name] = { from, pose };
+            } else {
+                s.poseEdits[a.orig] = { name, pose };
+            }
+            done(name, name === want.trim() ? 'Поза сохранена' : 'Такое название уже есть, добавила (2)');
+        } else if (t.closest('.chm-pe-copy')) {
+            const pose = collect();
+            const want = wrap.querySelector('.chm-pe-name').value;
+            const name = uniqueName(want, takenNames(''));
+            s.userPoses[name] = { from: a.orig || '', pose };
+            done(name, name === want.trim() ? 'Копия сохранена' : 'Такое название уже есть, добавила (2)');
+        } else if (t.closest('.chm-pe-restore')) {
+            delete s.poseEdits[a.orig];
+            done(a.orig, 'Вернула оригинал');
+        } else if (t.closest('.chm-pe-delete')) {
+            const from = a.orig;
+            delete s.userPoses[key];
+            done(from && !s.poseEdits[from] ? from : (s.poseEdits[from]?.name || ''), 'Копия удалена');
+        }
+    });
+}
+
 function setPose(name) {
     const s = st();
     s.pose = name;
@@ -1206,6 +1491,7 @@ function colHtml() {
                         <span class="chm-pose-current-name"></span><i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
                     </button>
                     <button type="button" class="chm-btn chm-pose-next" title="Следующая поза в списке" aria-label="Следующая поза">›</button>
+                    <button type="button" class="chm-btn chm-pose-editcur" title="Править позу" aria-label="Править позу"><i class="fa-solid fa-pen"></i></button>
                 </div>
             </div>
             <div class="chm-frame-cell">
@@ -1272,18 +1558,30 @@ function colHtml() {
 `;
 }
 
-function partsHtml(built) {
+function partsHtml(built, editing) {
     if (!built.parts.length) return '<span class="chm-prompt-empty">// выбери позу слева</span>';
     const comma = '<span class="chm-pcomma">, </span>';
-    return built.parts.map((p) => `
-        <div class="chm-scene-part">
+    return built.parts.map((p) => {
+        const added = new Set(((p.edit && p.edit.add) || []).map(tagKey));
+        const body = editing
+            ? `<div class="chm-pedit-row">${p.lead ? `<span class="chm-pedit-lead">${escapeHtml(p.lead)},</span>` : ''}<textarea class="text_pole chm-pedit-area" data-key="${escapeHtml(p.key)}" rows="${Math.min(8, Math.max(2, Math.ceil(p.tags.join(', ').length / 42)))}" spellcheck="false" autocomplete="off">${escapeHtml(p.tags.join(', '))}</textarea></div>`
+            : `<div class="chm-scene-text">${[...(p.lead ? [p.lead] : []), ...p.tags].map((t) => `<span class="chm-ptag${/^panel \d+:/.test(t) ? ' chm-ptag-panel' : ''}${added.has(tagKey(t)) ? ' chm-ptag-add' : ''}">${escapeHtml(t)}</span>`).join(comma)}</div>`;
+        return `
+        <div class="chm-scene-part" data-key="${escapeHtml(p.key)}">
             <div class="chm-scene-part-l">${escapeHtml(p.label)}${p.who ? ` · ${escapeHtml(p.who)}` : ''}</div>
-            <div class="chm-scene-text">${[...(p.lead ? [p.lead] : []), ...p.tags].map((t) => `<span class="chm-ptag${/^panel \d+:/.test(t) ? ' chm-ptag-panel' : ''}">${escapeHtml(t)}</span>`).join(comma)}</div>
-        </div>`).join('');
+            ${body}
+            <div class="chm-set-hint chm-pedit-info">${peditInfoHtml(p)}</div>
+        </div>`;
+    }).join('');
 }
 
-// Внимание: panel.js ищет в правой колонке `.chm-prompt-text` и `.chm-panel-count` через querySelector (первое совпадение).
-// Блок сцены лежит выше настоящего промта персонажа, поэтому у него СВОИ классы (chm-scene-text, chm-scene-count).
+/** «Правки: +2 −1 · Сбросить блок» (пусто, если правок у блока нет). */
+function peditInfoHtml(p) {
+    const e = p.edit;
+    if (!e || (!e.add.length && !e.del.length)) return '';
+    return `Правки: +${e.add.length} −${e.del.length} · <button type="button" class="chm-linkbtn chm-pedit-reset" data-key="${escapeHtml(p.key)}">Сбросить блок</button>`;
+}
+
 function sideHtml() {
     return `
         <div class="chm-scene-head">
@@ -1291,8 +1589,13 @@ function sideHtml() {
             <span class="chm-scene-count">0 тег.</span>
         </div>
         <div class="chm-card chm-prompt-card">
-            <div class="chm-mono-label">prompt.txt</div>
+            <div class="chm-pedit-head">
+                <span class="chm-mono-label">prompt.txt</span>
+                <button type="button" class="chm-btn chm-pedit-toggle" title="Править промт руками">Править</button>
+            </div>
+            <div class="chm-set-hint chm-pedit-hint" hidden>Теги через запятую. Убранные остаются убранными, добавленные добавляются, остальное пересобирается само. Теги про возраст всё равно вычищаются</div>
             <div class="chm-scene-parts"></div>
+            <button type="button" class="chm-linkbtn chm-pedit-resetall" hidden>Сбросить все правки</button>
             <div class="chm-set-hint chm-scene-route"></div>
             <div class="chm-set-hint chm-scene-warn" hidden></div>
             <div class="chm-set-hint chm-scene-removed" hidden></div>
@@ -1300,11 +1603,25 @@ function sideHtml() {
         </div>`;
 }
 
-function renderSide() {
+/** keepAreas: пока печатаешь в поле правки, сами поля не пересоздаём (иначе пропадёт курсор) — обновляем только остальное. */
+function renderSide(keepAreas = false) {
     if (!side) return;
     const built = buildScene();
     side.querySelector('.chm-scene-count').textContent = `${built.count} тег.`;
-    side.querySelector('.chm-scene-parts').innerHTML = partsHtml(built);
+    const parts = side.querySelector('.chm-scene-parts');
+    if (keepAreas && pEdit) {
+        for (const p of built.parts) {
+            const info = parts.querySelector(`.chm-scene-part[data-key="${p.key}"] .chm-pedit-info`);
+            if (info) info.innerHTML = peditInfoHtml(p);
+        }
+    } else {
+        parts.innerHTML = partsHtml(built, pEdit);
+    }
+    const toggle = side.querySelector('.chm-pedit-toggle');
+    toggle.textContent = pEdit ? 'Готово' : 'Править';
+    toggle.classList.toggle('chm-active', pEdit);
+    side.querySelector('.chm-pedit-hint').hidden = !pEdit;
+    side.querySelector('.chm-pedit-resetall').hidden = !Object.keys(st().edits || {}).length;
     side.querySelector('.chm-scene-route').textContent = built.nai
         ? '// NovelAI: по персонажам (общее + блок на каждого) · Наистера и таверна: склеенно'
         : '// склеенно: общее, потом персонажи (разбивка по персонажам выключена в настройках)';
@@ -1314,6 +1631,50 @@ function renderSide() {
     const removed = side.querySelector('.chm-scene-removed');
     removed.hidden = !built.removed;
     removed.textContent = built.removed ? `// убрала ${built.removed} тег. про возраст` : '';
+}
+
+function onSideClick(e) {
+    if (!data) return;
+    const t = e.target;
+    const s = st();
+    if (t.closest('.chm-pedit-toggle')) {
+        pEdit = !pEdit;
+        renderSide();
+        return;
+    }
+    const reset = t.closest('.chm-pedit-reset');
+    if (reset) {
+        delete s.edits[reset.dataset.key];
+        renderSide();
+        saveSettings();
+        onSceneChange();
+        return;
+    }
+    if (t.closest('.chm-pedit-resetall')) {
+        s.edits = {};
+        renderSide();
+        saveSettings();
+        onSceneChange();
+    }
+}
+
+/** Поле правки блока: сравниваем текст со сборкой — что убрала и что добавила, и запоминаем это как правки блока. */
+function onSideInput(e) {
+    const area = e.target.closest?.('.chm-pedit-area');
+    if (!area || !data) return;
+    const key = area.dataset.key;
+    const part = buildScene().parts.find((p) => p.key === key);
+    if (!part) return;
+    const typed = splitList(area.value);
+    const typedKeys = new Set(typed.map(tagKey));
+    const autoKeys = new Set(part.auto.map(tagKey));
+    const del = part.auto.filter((t) => !typedKeys.has(tagKey(t)));
+    const add = cleanList(typed.filter((t) => !autoKeys.has(tagKey(t))));
+    if (add.length || del.length) st().edits[key] = { add, del };
+    else delete st().edits[key];
+    saveSettings();
+    renderSide(true);
+    onSceneChange();
 }
 
 function renderCol() {
@@ -1367,6 +1728,7 @@ function rollScene() {
     const s = st();
     const L = s.locks;
     const premade = s.pmode === 'premade';
+    s.edits = {};   // «Случайная сцена» — полная пересборка: ручные правки промта сбрасываются
 
     if (premade && !L.pose) {
         const pool = filteredPoses().filter((n) => !data.poses[n].empty && !(data.poses[n].third && !cardFilled(s.chars[2])));
@@ -1546,6 +1908,15 @@ function onClick(e) {
         rollScene();
         return;
     }
+    if (t.closest('.chm-pose-editcur')) {
+        openPoseEditor(s.pose);
+        return;
+    }
+    const poseEdit = t.closest('.chm-pose-edit');
+    if (poseEdit) {
+        openPoseEditor(poseEdit.closest('.chm-pose').dataset.pose);
+        return;
+    }
     const pmode = t.closest('.chm-pmode-btn');
     if (pmode) {
         s.pmode = pmode.dataset.pmode === 'premade' ? 'premade' : 'builder';
@@ -1602,6 +1973,7 @@ function onClick(e) {
         const idx = Number(t.closest('.chm-char-sec').dataset.idx);
         s.chars.splice(idx, 1);
         remapActs((i) => (i === idx ? -1 : (i > idx ? i - 1 : i)));
+        for (let i = s.chars.length; i < MAX_CHARS; i++) delete s.edits[LETTERS[i].toLowerCase()];   // правки блока убранного персонажа не висят
         while (s.chars.length < MIN_CHARS) s.chars.push(emptyChar());
         renderChars();
         renderActRows();
@@ -1782,6 +2154,7 @@ function onClick(e) {
         s.shot = '';
         s.env = {};
         s.acts = [];
+        s.edits = {};   // «Очистить» тоже сбрасывает ручные правки промта
         s.chars.forEach((c) => { c.sel = {}; });
         renderCol();
         save();
@@ -1790,6 +2163,13 @@ function onClick(e) {
 
 /** Enter сохраняет свой чип, Esc отменяет ввод (и не закрывает окно). */
 function onKeydown(e) {
+    const pe = e.target.closest?.('.chm-pose-edit');
+    if (pe && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        e.stopPropagation();
+        openPoseEditor(pe.closest('.chm-pose').dataset.pose);
+        return;
+    }
     const input = e.target.closest?.('.chm-det-input');
     if (!input) return;
     const ed = input.closest('.chm-det-edit');
@@ -1906,6 +2286,8 @@ export function initScene(mainEl, panelEl, callbacks = {}) {
     side = document.createElement('div');
     side.className = 'chm-scene-side';
     side.innerHTML = sideHtml();
+    side.addEventListener('click', onSideClick);
+    side.addEventListener('input', onSideInput);
     const head = panelEl.querySelector('.chm-panel-head');
     if (head) head.after(side);
     else panelEl.prepend(side);

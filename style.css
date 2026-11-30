@@ -3820,3 +3820,190 @@ button.chm-row-name:hover {
     margin-left: auto;
 }
 
+/* ---------- Сцена, этап 11: редакторы ---------- */
+
+/* Правка промта */
+.chm-pedit-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.chm-pedit-head .chm-mono-label {
+    margin-bottom: 0;
+}
+
+.chm-pedit-toggle.chm-active {
+    color: var(--chm-accent);
+    border-color: var(--chm-accent);
+}
+
+.chm-pedit-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.chm-pedit-lead {
+    flex-shrink: 0;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.92em;
+    opacity: 0.7;
+}
+
+.chm-pedit-area {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.92em;
+    line-height: 1.5;
+    resize: vertical;
+}
+
+.chm-ptag-add {
+    color: var(--chm-accent);
+}
+
+.chm-pedit-info:empty {
+    display: none;
+}
+
+.chm-linkbtn {
+    padding: 0;
+    color: var(--chm-accent);
+    font: inherit;
+    text-decoration: underline;
+    background: none;
+    border: none;
+    cursor: pointer;
+}
+
+.chm-pedit-resetall {
+    margin: 4px 0;
+}
+
+/* Карандаш у позы: на строке библиотеки — при наведении и у выбранной (на телефоне наведения нет, там только у выбранной) */
+.chm-pose-edit {
+    flex-shrink: 0;
+    padding: 2px 6px;
+    font-size: 0.8em;
+    opacity: 0;
+    border-radius: 6px;
+}
+
+.chm-pose:hover .chm-pose-edit,
+.chm-pose:focus-within .chm-pose-edit,
+.chm-pose.chm-active .chm-pose-edit {
+    opacity: 0.75;
+}
+
+@media (hover: none) {
+    .chm-pose:not(.chm-active):hover .chm-pose-edit {
+        opacity: 0;
+    }
+}
+
+.chm-pose-edit:hover {
+    opacity: 1 !important;
+    background: var(--chm-soft);
+}
+
+/* Окно правки позы */
+.chm-pe {
+    max-height: 100%;
+}
+
+.chm-pe-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    gap: 10px;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
+}
+
+.chm-pe-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.chm-pe-lab {
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.75em;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    opacity: 0.65;
+}
+
+.chm-pe-area,
+.chm-pe-ptext {
+    width: 100%;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.9em;
+    resize: vertical;
+}
+
+.chm-pe-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+}
+
+.chm-pe-panels {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.chm-pe-panel {
+    display: grid;
+    grid-template-columns: auto 82px 1fr auto;
+    align-items: start;
+    gap: 6px;
+}
+
+.chm-pe-pn {
+    padding-top: 6px;
+    font-family: var(--monoFontFamily, monospace);
+    opacity: 0.6;
+}
+
+.chm-pe-ptools {
+    display: flex;
+    gap: 3px;
+}
+
+.chm-pe-foot {
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.chm-pe-foot-l,
+.chm-pe-foot-r {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+@media (max-width: 600px) {
+    .chm-pe-panel {
+        grid-template-columns: auto 1fr;
+    }
+
+    .chm-pe-ptext {
+        grid-column: 1 / -1;
+    }
+
+    .chm-pe-ptools {
+        grid-column: 1 / -1;
+        justify-content: flex-end;
+    }
+}
+

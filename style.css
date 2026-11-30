@@ -3744,3 +3744,79 @@ button.chm-row-name:hover {
     margin: 4px 0;
     background: var(--chm-line);
 }
+
+/* ---------- Сцена, этап 10: конструктор позы ---------- */
+
+/* Переключатель «Конструктор / Готовая поза» */
+.chm-pmode {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* В режиме «Конструктор» готовая поза не нужна: прячем поле позы, библиотеку и комикс (остаётся «Ракурс») */
+.chm-pmode-builder .chm-frame-pose,
+.chm-pmode-builder .chm-poselib,
+.chm-pmode-builder .chm-comic-row,
+.chm-pmode-builder .chm-comic-hint {
+    display: none !important;
+}
+
+.chm-scene-sec[hidden] {
+    display: none;
+}
+
+/* Полоска «Выбрано»: строка на действие, буквы-участники */
+.chm-acts-sel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.chm-act-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 6px 10px;
+    border: 1px solid var(--chm-line);
+    border-radius: 8px;
+}
+
+.chm-act-name {
+    font-family: var(--chm-mono, monospace);
+    font-weight: 600;
+}
+
+.chm-act-grp {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.chm-act-lab {
+    font-size: 0.8em;
+    opacity: 0.7;
+}
+
+.chm-act-l,
+.chm-act-x {
+    min-width: 26px;
+    height: 26px;
+    padding: 0 6px;
+    border: 1px solid var(--chm-line);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.chm-act-l.chm-active {
+    border-color: var(--chm-accent, currentColor);
+    background: color-mix(in srgb, var(--chm-accent, currentColor) 18%, transparent);
+}
+
+.chm-act-x {
+    margin-left: auto;
+}
+

@@ -84,7 +84,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // Последний выбор в режиме «Сцена»: категория поз, поза, ракурс, строка поиска; env — раздел «Сцена» { 'Сеттинг': [...], … }; acts — действия «Взаимодействия» [{ g, t, who: [номера карточек], whom: [...] }]; edits — ручные правки промта по блокам { common|a|b…: { add: [], del: [] } }; poseEdits / userPoses — правки и копии готовых поз
     // chars: персонажи сцены (карточка: src, имя, пол + sel — её детали по категориям, lock, open); locks: что рандом не трогает (у деталей замок свой на каждого персонажа)
     scene: {
-        cat: 'all', pose: '', shot: '', env: {}, q: '', pmode: 'builder', acts: [], edits: {}, poseEdits: {}, userPoses: {},   // pmode: 'builder' (Конструктор) | 'premade'; pose '' → встанет первая готовая (запоминается)
+        cat: 'all', pose: '', shot: '', env: {}, q: '', pmode: 'builder', acts: [], edits: {}, poseEdits: {}, userPoses: {}, hide18: false, nsfw: 'auto',   // pmode: 'builder' (Конструктор) | 'premade'; pose '' → встанет первая готовая (запоминается)
         comic: true,             // у позы с сюжетом страница рисуется комиксом (панели = кадры сюжета)
         slots: {
             A: { src: '', charId: '', text: '', gender: '', name: '' },   // name — «Имя в промте» (на него ссылаются панели комикса)

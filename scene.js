@@ -18,6 +18,8 @@
 // Редакторы (11): ручная правка промта — правки поверх сборки (убрала / добавила теги в блоке), живут до пересборки («Случайная сцена», «Очистить»);
 // карандаш у готовой позы — окно правки (название, категория, теги, панели комикса): «Заменить» (оригинал в данных цел, есть «Вернуть оригинал»)
 // или «Сохранить копию». Правки поз лежат в настройках (poseEdits, userPoses).
+// «Взаимодействие» (13): 16 категорий в 5 группах по нарастанию градуса (data.actLayout); кнопка «18+» прячет группы «Интим» и «Особое»;
+// переключатель «NSFW: авто / всегда / никогда» решает, ставить ли в основу nsfw, explicit, uncensored (авто — по выбору).
 // Поза «— пусто —» — без ролей и тегов позы: на ней пробуют конструктор. Поза выбирается из «Библиотеки» (выпадающая панель).
 // Комикс: у поз с сюжетом (story) страница рисуется одной картинкой — панели это кадры сюжета (теговый формат, как в
 // генераторе поз: comic, N panels, раскладка позы, «panel i: кто, теги кадра»). Имена персонажей берутся из слотов.
@@ -84,6 +86,8 @@ const BODY_CATS = ['Положение тела', 'Ноги', 'Голова и �
 const OTHER = 'Прочее';
 // Этап 12 (наполнение категорий): «Помада» → «Макияж»; выбранные теги, переехавшие в другую категорию, переезжают вместе с выбором
 const RENAMED_CATS = { 'Помада': 'Макияж' };
+const ACT_RENAME = { 'Близость': 'Романтичное', 'Рот': 'Оральный', 'Руками': 'Прелюдия', 'Секс': 'Позиции', 'Втроём': 'Групповой' };   // этап 13: старые категории действий → новые
+const NSFW_TAGS = ['nsfw', 'explicit', 'uncensored', 'sex'];
 const MOVED_TAGS = [
     ['Эмоции', 'Голова и взгляд', ['looking at viewer', 'closed eyes', 'eye contact', 'rolling eyes', 'glaring']],
     ['Одежда', 'Аксессуары', ['harness']],
@@ -146,7 +150,7 @@ function normQuery(text) {
 }
 
 function prepare(raw) {
-    if (!raw || !raw.poses || !raw.shots || !raw.detGroups || !raw.envGroups || !raw.actGroups) throw new Error('scene.json: неожиданный формат');
+    if (!raw || !raw.poses || !raw.shots || !raw.detGroups || !raw.envGroups || !raw.actGroups || !Array.isArray(raw.actLayout)) throw new Error('scene.json: неожиданный формат');
     const names = Object.keys(raw.poses);
     const hay = new Map(names.map((n) => [n, normQuery(`${n} ${(raw.poses[n].sh || []).join(' ')}`)]));
     // «— пусто —» в счётчики категорий не входит
@@ -158,6 +162,8 @@ function prepare(raw) {
     }
     return {
         ...raw,
+        adultCats: new Set(raw.actLayout.filter((g) => g.adult).flatMap((g) => g.cats)),   // категории «Интим» и «Особое» (прячутся кнопкой «18+»)
+        actHome: Object.fromEntries(Object.entries(raw.actGroups).flatMap(([cat, list]) => list.map((a) => [a.t, cat]).reverse()).reverse()),   // тег действия → его категория (для миграции)
         origPoses: raw.poses,   // оригиналы каталога; data.poses = оригиналы + правки и копии из настроек (rebuildPoses)
         names,
         hay,
@@ -195,9 +201,12 @@ function cardFilled(card) {
     return Boolean(card && (card.src === 'char' || (card.src === 'text' && String(card.text || '').trim())));
 }
 
-/** Скрытая категория в промте не участвует (как будто пуста). Основа сцены («Поза и кадр») скрываться не умеет. */
+/** Скрытая категория в промте не участвует (как будто пуста). Группы «Интим» и «Особое» прячутся ещё и кнопкой «18+». Основа («Поза и кадр») скрываться не умеет. */
 function isHidden(id) {
-    return id !== 'pose' && Boolean(getSettings().scene.ui?.hidden?.[id]);
+    if (id === 'pose') return false;
+    const st = getSettings().scene;
+    if (st.hide18 && data?.adultCats?.has(id)) return true;
+    return Boolean(st.ui?.hidden?.[id]);
 }
 
 /** Привести сохранённый выбор в порядок: что-то могли убрать из каталога. */
@@ -369,6 +378,21 @@ function normalizeState() {
         delete st.ui.open.atmo;
         st.v9 = true;
     }
+    // Этап 13, один раз: новые категории действий. Свои чипы, скрытие и открытость переезжают по ACT_RENAME; выбранные действия — в категорию, где их тег теперь живёт
+    if (st.v13 !== true) {
+        for (const [from, to] of Object.entries(ACT_RENAME)) {
+            if (Array.isArray(st.customChips[from])) st.customChips[to] = [...(st.customChips[to] || []), ...st.customChips[from]];
+            delete st.customChips[from];
+            if (st.ui.hidden[from] !== undefined) st.ui.hidden[to] = st.ui.hidden[from];
+            delete st.ui.hidden[from];
+            if (st.ui.groups[from] !== undefined) st.ui.groups[to] = st.ui.groups[from];
+            delete st.ui.groups[from];
+        }
+        st.acts = (Array.isArray(st.acts) ? st.acts : []).map((e) => (e && typeof e === 'object' ? { ...e, g: data.actHome[e.t] || ACT_RENAME[e.g] || e.g } : e));
+        st.v13 = true;
+    }
+    st.hide18 = Boolean(st.hide18);
+    if (!['auto', 'always', 'never'].includes(st.nsfw)) st.nsfw = 'auto';
     const migrate12 = st.v12 !== true;   // один раз: переименованные и переехавшие категории
     if (migrate12) {
         for (const [from, to] of Object.entries(RENAMED_CATS)) {
@@ -679,9 +703,12 @@ export function buildScene() {
     const girls = cast.length - boys;
     const countTag = (n, one, many) => (n === 1 ? `1${one}` : `${n}${many}`);
     const countTags = [...(boys ? [countTag(boys, 'boy', 'boys')] : []), ...(girls ? [countTag(girls, 'girl', 'girls')] : [])];
-    const baseRest = a.one
+    // NSFW в основе: «всегда» / «никогда» / «авто» (готовая поза или выбрано действие из групп «Интим» и «Особое»)
+    const nsfwMode = ['always', 'never'].includes(st.nsfw) ? st.nsfw : 'auto';
+    const nsfwOn = nsfwMode === 'always' || (nsfwMode === 'auto' && (!builder || acts.some(({ e }) => data.adultCats.has(e.g))));
+    const baseRest = (a.one
         ? ['nsfw', 'explicit', 'uncensored']
-        : data.base.filter((t) => !/^\d+(boys?|girls?)$/.test(t) && t !== 'solo' && !(a.soft && t === 'sex'));
+        : data.base.filter((t) => !/^\d+(boys?|girls?)$/.test(t) && t !== 'solo' && !(a.soft && t === 'sex'))).filter((t) => nsfwOn || !NSFW_TAGS.includes(t));
     const base = [...countTags, ...(cast.length === 1 ? ['solo'] : []), ...(a.one && !girls ? ['male focus'] : []), ...baseRest];
 
     // Комикс: у позы с сюжетом страница рисуется одной картинкой, панели — кадры сюжета
@@ -1246,6 +1273,7 @@ function applyOpenStates() {
         grp.querySelector('.chm-catbox-toggle').setAttribute('aria-expanded', String(open));
         grp.hidden = isHidden(grp.dataset.group);
     }
+    for (const g of col.querySelectorAll('.chm-act-group')) g.hidden = g.dataset.cats.split('|').every(isHidden);
     renderCollapseLabel();
 }
 
@@ -1276,14 +1304,14 @@ function renderSecMenu() {
     if (!menu) return;
     const item = (key, name, n) => `
             <label class="chm-secmenu-item">
-                <input type="checkbox" data-cat="${escapeHtml(key)}" ${isHidden(key) ? '' : 'checked'}>
+                <input type="checkbox" data-cat="${escapeHtml(key)}" ${isHidden(key) ? '' : 'checked'} ${st().hide18 && data.adultCats.has(key) ? 'disabled' : ''}>
                 <span class="chm-secmenu-name">${escapeHtml(name)}</span>
                 <span class="chm-secmenu-n">${n || ''}</span>
             </label>`;
     menu.innerHTML = `
         ${Object.keys(data.detGroups).map((g) => item(g, g, totalSel(g))).join('')}
         <div class="chm-secmenu-sep"></div>
-        ${Object.keys(data.actGroups).map((g) => item(g, g, totalSel(g))).join('')}
+        ${data.actLayout.map((grp) => `<div class="chm-secmenu-grp">${escapeHtml(grp.title)}</div>${grp.cats.map((g) => item(g, g, totalSel(g))).join('')}`).join('')}
         <div class="chm-secmenu-sep"></div>
         ${Object.keys(data.envGroups).map((g) => item(g, g, totalSel(g))).join('')}
         <div class="chm-set-hint">Скрывает категории: верхние у всех персонажей сразу, дальше — в «Взаимодействии» и в «Сцене». Скрытая категория в промте не участвует, цифра — сколько в ней выбрано. Сами разделы персонажей скрыть нельзя — для этого есть ✕</div>`;
@@ -1555,8 +1583,16 @@ function colHtml() {
 
     const act = `
         <div class="chm-set-hint">Выбери действие и укажи, кто и кому. Взаимные (поцелуй, объятия) — для всех отмеченных</div>
+        <div class="chm-details-head">
+            <span class="chm-set-hint chm-hide18-hint" hidden>Прячет группы «Интим» и «Особое». Выбранное из них в промт не идёт</span>
+            <button type="button" class="chm-btn chm-hide18" title="Прячет группы «Интим» и «Особое». Выбранное из них в промт не идёт">Скрыть 18+</button>
+        </div>
         <div class="chm-acts-sel"></div>
-        <div class="chm-scene-groups">${Object.keys(data.actGroups).map((g) => groupHtml(ACT_OWNER, g)).join('')}</div>`;
+        ${data.actLayout.map((grp) => `
+        <div class="chm-act-group" data-cats="${escapeHtml(grp.cats.join('|'))}">
+            <div class="chm-act-group-title">${escapeHtml(grp.title)}</div>
+            <div class="chm-scene-groups">${grp.cats.map((g) => groupHtml(ACT_OWNER, g)).join('')}</div>
+        </div>`).join('')}`;
 
     const env = `
         <div class="chm-details-head">
@@ -1573,6 +1609,11 @@ function colHtml() {
         <div class="chm-scene-tools">
             <button type="button" class="chm-btn chm-scene-collapse"></button>
             <span class="chm-scene-secwrap">
+                <select class="text_pole chm-nsfw" aria-label="NSFW" title="Авто: теги nsfw, explicit, uncensored ставятся, когда выбрано действие из «Интим» или «Особое» или включена готовая поза">
+                    <option value="auto">NSFW: авто</option>
+                    <option value="always">NSFW: всегда</option>
+                    <option value="never">NSFW: никогда</option>
+                </select>
                 <button type="button" class="chm-btn chm-scene-eye" title="Показать / скрыть категории" aria-expanded="false" aria-label="Разделы"><i class="fa-solid fa-eye"></i></button>
                 <div class="chm-secmenu" hidden></div>
             </span>
@@ -1723,6 +1764,7 @@ function renderCol() {
     renderPoseList();
     updatePoseLabel();
     applyPmode();
+    applyActToggles();
     renderSecMenu();
     renderCollapseLabel();
 }
@@ -1815,6 +1857,22 @@ function rollSel(cats) {
 
 /** «Поменять местами»: меняет людей в A и B, роли остаются. */
 /** «Конструктор» / «Готовая поза»: что показывать в «Позе и кадре» (сами скрытия — классом, см. стили). */
+/** Кнопка «18+» и переключатель NSFW — по сохранённому состоянию. */
+function applyActToggles() {
+    if (!col) return;
+    const s = st();
+    const btn = col.querySelector('.chm-hide18');
+    if (btn) {
+        btn.textContent = s.hide18 ? 'Показать 18+' : 'Скрыть 18+';
+        btn.classList.toggle('chm-active', s.hide18);
+        btn.setAttribute('aria-pressed', String(s.hide18));
+    }
+    const hint = col.querySelector('.chm-hide18-hint');
+    if (hint) hint.hidden = !s.hide18;
+    const sel = col.querySelector('.chm-nsfw');
+    if (sel) sel.value = s.nsfw;
+}
+
 function applyPmode() {
     if (!col) return;
     const builder = st().pmode !== 'premade';
@@ -1949,6 +2007,15 @@ function onClick(e) {
     const poseEdit = t.closest('.chm-pose-edit');
     if (poseEdit) {
         openPoseEditor(poseEdit.closest('.chm-pose').dataset.pose);
+        return;
+    }
+    if (t.closest('.chm-hide18')) {
+        s.hide18 = !s.hide18;
+        applyActToggles();
+        applyOpenStates();
+        renderActRows();
+        renderSecMenu();
+        save();
         return;
     }
     const pmode = t.closest('.chm-pmode-btn');
@@ -2242,7 +2309,10 @@ function onInput(e) {
 
 function onChange(e) {
     if (!data) return;
-    if (e.target.closest('.chm-scene-shot')) {
+    if (e.target.closest('.chm-nsfw')) {
+        st().nsfw = e.target.value;
+        save();
+    } else if (e.target.closest('.chm-scene-shot')) {
         st().shot = e.target.value;
         save();
     } else if (e.target.closest('.chm-slot-src')) {

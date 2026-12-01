@@ -81,7 +81,13 @@ const ACT_OWNER = 'act';         // «хозяин» категорий разд
 const LEGACY_EMPTY = '— пусто —';   // старая «пустая» поза этапов 8–9: теперь это режим «Конструктор»
 const BLANK = { empty: true, soft: true, sh: [], top: [], bot: [], cam: [] };   // «поза» режима «Конструктор»: тегов позы и ролей нет
 const BODY_CATS = ['Положение тела', 'Ноги', 'Голова и взгляд'];   // тело — часть конструктора позы: «Случайная сцена» эти категории не трогает
-const OTHER = 'Прочее';         // сюда переехали свои «＋»-чипы из старых деталей
+const OTHER = 'Прочее';
+// Этап 12 (наполнение категорий): «Помада» → «Макияж»; выбранные теги, переехавшие в другую категорию, переезжают вместе с выбором
+const RENAMED_CATS = { 'Помада': 'Макияж' };
+const MOVED_TAGS = [
+    ['Эмоции', 'Голова и взгляд', ['looking at viewer', 'closed eyes', 'eye contact', 'rolling eyes', 'glaring']],
+    ['Одежда', 'Аксессуары', ['harness']],
+];         // сюда переехали свои «＋»-чипы из старых деталей
 // Пол карточки: ♂ парень, ♀ девушка, футанари (девушка + futanari), пуссибой (парень + pussyboy). «Не указан» считается ♂
 const GENDER_OPTIONS = [['m', '♂ парень'], ['f', '♀ девушка'], ['x', '⚥ футанари'], ['p', '⚥ пуссибой'], ['', 'не указан (считается ♂)']];
 const GENDER_ICON = { m: '♂', f: '♀', x: '⚥', p: '⚥' };
@@ -363,6 +369,15 @@ function normalizeState() {
         delete st.ui.open.atmo;
         st.v9 = true;
     }
+    const migrate12 = st.v12 !== true;   // один раз: переименованные и переехавшие категории
+    if (migrate12) {
+        for (const [from, to] of Object.entries(RENAMED_CATS)) {
+            if (Array.isArray(st.customChips[from])) st.customChips[to] = [...(st.customChips[to] || []), ...st.customChips[from]];
+            delete st.customChips[from];
+            if (st.ui.hidden[from] !== undefined) st.ui.hidden[to] = st.ui.hidden[from];
+            delete st.ui.hidden[from];
+        }
+    }
     for (const g of Object.keys(st.customChips)) {
         if (!(data.detGroups[g] || data.envGroups[g] || data.actGroups[g]) || !Array.isArray(st.customChips[g])) {
             delete st.customChips[g];
@@ -412,14 +427,33 @@ function normalizeState() {
         v.name = String(v.name || '');
         // карточка с персонажем без имени: подставить его имя, если оно латиницей
         if (v.src === 'char' && !v.name.trim()) v.name = latinName((getSettings().characters || []).find((c) => c.id === v.charId)?.name);
-        v.sel = normSel(raw && raw.sel);
+        let rawSel = raw && raw.sel;
+        let rawGrp = raw && raw.grp;
+        if (migrate12) {
+            if (rawSel) {
+                rawSel = { ...rawSel };
+                for (const [from, to] of Object.entries(RENAMED_CATS)) if (rawSel[from]) { rawSel[to] = [...(rawSel[to] || []), ...rawSel[from]]; delete rawSel[from]; }
+                for (const [from, to, tags] of MOVED_TAGS) {
+                    const hit = (Array.isArray(rawSel[from]) ? rawSel[from] : []).filter((t) => tags.includes(t));
+                    if (!hit.length) continue;
+                    rawSel[from] = rawSel[from].filter((t) => !tags.includes(t));
+                    rawSel[to] = [...(rawSel[to] || []), ...hit];
+                }
+            }
+            if (rawGrp) {
+                rawGrp = { ...rawGrp };
+                for (const [from, to] of Object.entries(RENAMED_CATS)) if (rawGrp[from]) { rawGrp[to] = true; delete rawGrp[from]; }
+            }
+        }
+        v.sel = normSel(rawSel);
         v.lock = Boolean(raw && raw.lock);
         v.open = raw && typeof raw.open === 'boolean' ? raw.open : undefined;
         v.grp = {};
-        for (const g of Object.keys(data.detGroups)) if (raw && raw.grp && raw.grp[g]) v.grp[g] = true;
+        for (const g of Object.keys(data.detGroups)) if (rawGrp && rawGrp[g]) v.grp[g] = true;
         return v;
     });
     while (st.chars.length < MIN_CHARS) st.chars.push(emptyChar());
+    st.v12 = true;
 
     // Действия раздела «Взаимодействие»: { g: категория, t: тег, who: [номера карточек], whom: [...] }. Участники — это номера карточек персонажей
     const nCards = st.chars.length;

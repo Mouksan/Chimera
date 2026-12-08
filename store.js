@@ -92,6 +92,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
             C: { src: '', charId: '', text: '', gender: '', name: '' },
         },
         locks: { pose: false, shot: false, env: false },
+        // этап 14: bans — баны рандома { cats: [категории], tags: { категория: [чипы] } }; wt — веса тегов по блокам { common|a|b…: { тег: 0.5…2 } }; envPins — закрепы чипов раздела «Сцена» { категория: [чипы] }
+        bans: { cats: [], tags: {} },
+        wt: {},
+        envPins: {},
         // каркас (6б): какие разделы и группы деталей развёрнуты / скрыты и свои чипы по группам деталей
         ui: { open: {}, groups: {}, hidden: {} },
         customChips: {},

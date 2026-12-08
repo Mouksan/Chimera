@@ -24,12 +24,18 @@
 // Комикс: у поз с сюжетом (story) страница рисуется одной картинкой — панели это кадры сюжета (теговый формат, как в
 // генераторе поз: comic, N panels, раскладка позы, «panel i: кто, теги кадра»). Имена персонажей берутся из слотов.
 // Генерация идёт тем же блоком, что и в режиме «Персонаж».
+// Баны, закрепы и список «Теги» (14): у каждой категории (деталей, «Взаимодействия», «Сцены») в шапке 🚫 / 📌 / 🎲, правый клик по чипу — бан (рандом его не берёт, руками выбрать можно).
+// Закреп чипа держит его при «Случайной сцене» и 🎲 (у персонажа — в card.pins, у «Сцены» — st.envPins, у действий — флаг pin). 🎲 категории — единственный рандом для тела и действий.
+// Под картинкой список «Теги»: каждый тег промта строкой; у чипов из категорий вес (st.wt по блокам, вшивается в блок после правок), 📌, 🚫, ✕; остальное — серые строки «авто».
 // Безопасность (safety.js) вшита: adult man / adult woman / adult в каждом блоке, анти-детские теги в негативе,
 // вычистка тегов про возраст.
 
 import { getSettings, saveSettings, escapeHtml } from './store.js';
 import { ADULT_TAG, ANTI_CHILD_NEG, stripUnsafeTags, stripUnsafeText, withSafeNegative } from './safety.js';
 import { buildPrompt } from './builder.js';
+import { showUndo, toast } from './notice.js';
+import { isCatBanned, isChipBanned, toggleCatBan, addChipBan, removeChipBan, removeCatBan, banCount } from './scenebans.js';
+import { openSceneBanList } from './banlist.js';
 
 // ---------- Режимы окна ----------
 
@@ -192,8 +198,8 @@ export async function loadSceneData() {
 
 function emptyChar() {
     // sel — выбранные детали этого персонажа по категориям { 'Одежда': ['...'] }; lock — «Случайная сцена» его не трогает;
-    // open / grp — развёрнут ли раздел и какие его категории открыты (open не задан → открыт только первый)
-    return { src: '', charId: '', text: '', gender: '', name: '', sel: {}, lock: false };
+    // pins — закреплённые чипы по категориям { 'Эмоции': ['smile'] } («Случайная сцена» и 🎲 их не убирают); open / grp — развёрнут ли раздел и какие его категории открыты (open не задан → открыт только первый)
+    return { src: '', charId: '', text: '', gender: '', name: '', sel: {}, pins: {}, lock: false };
 }
 
 /** Карточка заполнена: выбран персонаж или вписан текст. */
@@ -316,6 +322,54 @@ function normSceneEdits(st) {
     st.edits = edits;
 }
 
+/** Веса тегов по блокам: только известные блоки и числа 0.5…2 (единицу не храним). */
+function normWeights(st) {
+    const out = {};
+    for (const k of ['common', ...LETTERS.map((l) => l.toLowerCase())]) {
+        const src = st.wt && st.wt[k];
+        if (!src || typeof src !== 'object') continue;
+        const m = {};
+        for (const [tag, w] of Object.entries(src)) {
+            const n = Number(w);
+            if (tag && Number.isFinite(n) && n >= W_MIN && n <= W_MAX && Math.abs(n - 1) >= 0.001) m[tag] = Math.round(n * 100) / 100;
+        }
+        if (Object.keys(m).length) out[k] = m;
+    }
+    st.wt = out;
+}
+
+/** Закрепы категорий: остаётся только то, что реально выбрано. */
+function cleanPins(raw, sel) {
+    const out = {};
+    for (const [g, list] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+        const chosen = new Set(sel[g] || []);
+        const pins = [...new Set((Array.isArray(list) ? list : []).filter((t) => chosen.has(t)))];
+        if (pins.length) out[g] = pins;
+    }
+    return out;
+}
+
+/** Баны рандома: только существующие категории и чипы (встроенные или свои). */
+function normBans(st) {
+    const raw = st.bans && typeof st.bans === 'object' ? st.bans : {};
+    const known = (g) => Boolean(data.detGroups[g] || data.envGroups[g] || data.actGroups[g]);
+    const out = { cats: [...new Set((Array.isArray(raw.cats) ? raw.cats : []).filter(known))], tags: {} };
+    for (const [g, list] of Object.entries(raw.tags && typeof raw.tags === 'object' ? raw.tags : {})) {
+        if (!known(g) || !Array.isArray(list)) continue;
+        const valid = new Set([...builtinOf(g), ...(st.customChips[g] || [])].map(tagKey));
+        const seen = new Set();
+        const keep = [];
+        for (const t of list) {
+            const v = typeof t === 'string' ? t.trim() : '';
+            if (!v || seen.has(tagKey(v)) || !valid.has(tagKey(v))) continue;
+            seen.add(tagKey(v));
+            keep.push(v);
+        }
+        if (keep.length) out.tags[g] = keep;
+    }
+    st.bans = out;
+}
+
 function normSel(rawSel) {
     const out = {};
     for (const g of Object.keys(data.detGroups)) {
@@ -333,6 +387,7 @@ function normalizeState() {
     if (!st.userPoses || typeof st.userPoses !== 'object') st.userPoses = {};
     rebuildPoses();      // каталог поз с твоими правками и копиями — до проверки выбранной позы
     normSceneEdits(st);  // правки промта
+    normWeights(st);     // веса тегов (этап 14)
     if (!CATS.some((c) => c.id === st.cat)) st.cat = 'all';
     // Этап 10, один раз: режим позы. Кто стоял на «— пусто —» (или пришёл с этапа 7), встаёт в «Конструктор»; с настоящей готовой позой — «Готовая поза»
     if (st.v10 !== true) {
@@ -430,6 +485,8 @@ function normalizeState() {
         if (list.length) env[g] = list;
     }
     st.env = env;
+    st.envPins = cleanPins(st.envPins, st.env);
+    normBans(st);   // баны — после своих чипов и «Сцены»: ссылаются на них
 
     // Персонажи сцены: список из 2–5 карточек. Старые слоты A/B/C (до этапа 7) переезжают в список один раз;
     // сами `slots` остаются нетронутыми (на случай отката на прошлую версию)
@@ -470,6 +527,7 @@ function normalizeState() {
             }
         }
         v.sel = normSel(rawSel);
+        v.pins = cleanPins(raw && raw.pins, v.sel);
         v.lock = Boolean(raw && raw.lock);
         v.open = raw && typeof raw.open === 'boolean' ? raw.open : undefined;
         v.grp = {};
@@ -494,7 +552,7 @@ function normalizeState() {
         let who = k === 'p' ? [] : cleanIdx(e.who);
         if (k !== 'p' && !who.length) who = [0];
         const whom = k === 'd' ? cleanIdx(e.whom).filter((i) => !who.includes(i)) : [];
-        acts.push({ g: e.g, t: e.t, who, whom });
+        acts.push({ g: e.g, t: e.t, who, whom, ...(e.pin ? { pin: true } : {}) });
     }
     st.acts = acts;
     st.locks = { pose: false, shot: false, env: false, ...(st.locks || {}) };
@@ -511,6 +569,57 @@ function splitList(text) {
 
 function bare(tag) {
     return String(tag).trim().replace(/^[\d.]+::/, '').replace(/::$/, '').toLowerCase();
+}
+
+// ----- Веса (этап 14) -----
+const W_MIN = 0.5;
+const W_MAX = 2;
+const W_STEP = 0.05;
+
+function fmtW(w) {
+    return String(Math.round(w * 100) / 100);
+}
+
+/** Тег уже с весом (из сохранённого персонажа или набранный руками): «1.2::тег::» или «(тег:1.2)». */
+function isWeighted(t) {
+    const v = String(t).trim();
+    return /^-?[\d.]+::.+::$/.test(v) || /^\(.+:-?[\d.]+\)$/.test(v);
+}
+
+/** «1.2::тег::» или «(тег:1.2)» → { text, w }; тег без веса → { text, w: 1 }. */
+function parseWeighted(raw) {
+    const v = String(raw).trim();
+    const nai = v.match(/^(-?[\d.]+)::(.+)::$/);
+    if (nai) return { text: nai[2].trim(), w: Number(nai[1]) || 1 };
+    const sd = v.match(/^\((.+):(-?[\d.]+)\)$/);
+    if (sd) return { text: sd[1].trim(), w: Number(sd[2]) || 1 };
+    return { text: v, w: 1 };
+}
+
+/** Тег без веса, строчными: для сверки «этот тег уже есть» независимо от того, с весом он или без. */
+function plainKey(t) {
+    return bare(parseWeighted(t).text);
+}
+
+function clampW(w) {
+    return Math.min(W_MAX, Math.max(W_MIN, Math.round((Number(w) || 1) * 100) / 100));
+}
+
+/** Вес тега в блоке (1 — без веса). */
+function weightOf(wt, blockKey, tag) {
+    const w = Number(wt?.[blockKey]?.[bare(tag)]);
+    return Number.isFinite(w) && w >= W_MIN && w <= W_MAX ? w : 1;
+}
+
+/** Вес в записи промта: «1.2::тег::» (веса NAI) или «(тег:1.2)»; тумблеры те же, что у «Персонажа». */
+function withWeight(text, w, toggles) {
+    if (!toggles.weights || Math.abs(w - 1) < 0.001) return text;
+    return toggles.naiWeights ? `${fmtW(w)}::${text}::` : `(${text}:${fmtW(w)})`;
+}
+
+/** Номер карточки → ключ блока в правках и весах (A → 'a'). */
+function blockKeyOf(i) {
+    return LETTERS[i].toLowerCase();
 }
 
 const INTERACTION_RE = /^(?:[\d.]+::)?(source|target|mutual)#/i;
@@ -604,14 +713,19 @@ function activeActs() {
     return (st.acts || []).filter((e) => !isHidden(e.g)).map((e) => ({ e, def: actDefOf(e.g, e.t) }));
 }
 
-/** Выбранные детали персонажа по порядку категорий; скрытые категории пропускаем. */
-function visibleDetails(card) {
+/** Выбранные детали персонажа по порядку категорий как пары [категория, тег]; скрытые категории пропускаем. */
+function visibleDetailEntries(card) {
     const out = [];
     for (const g of Object.keys(data.detGroups)) {
         if (isHidden(g)) continue;
-        out.push(...(card?.sel?.[g] || []));
+        for (const t of card?.sel?.[g] || []) out.push([g, t]);
     }
     return out;
+}
+
+/** Выбранные детали персонажа по порядку категорий; скрытые категории пропускаем. */
+function visibleDetails(card) {
+    return visibleDetailEntries(card).map(([, t]) => t);
 }
 
 function emptyBuilt(s) {
@@ -627,6 +741,7 @@ function emptyBuilt(s) {
         removed: 0,
         warnings: [],
         nai: null,
+        rows: [],
         cardRoles: LETTERS.map(() => ''),
         summary: '',
         sceneInfo: null,
@@ -690,11 +805,12 @@ export function buildScene() {
     // или те, кому выбраны детали (в видимых категориях)
     const cast = [];
     for (let i = 0; i < MAX_CHARS; i++) {
-        const details = visibleDetails(cards[i]);
+        const entries = visibleDetailEntries(cards[i]);
+        const details = entries.map(([, t]) => t);
         if (!roleNeeded(a, i) && !cardFilled(cards[i]) && !details.length && !isActor(i)) continue;
         const info = charInfo(i);
         const role = free ? 'free' : (i === 0 ? (shape.B ? 'source' : 'solo') : (i === 1 && shape.B ? 'target' : (i === 2 && shape.C ? 'third' : 'extra')));
-        cast.push({ i, letter: LETTERS[i], role, ...info, eg: effGender(info.gender), custom: String(cards[i]?.name || '').trim(), details });
+        cast.push({ i, letter: LETTERS[i], role, ...info, eg: effGender(info.gender), custom: String(cards[i]?.name || '').trim(), details, entries });
     }
     const roleChars = cast.filter((p) => p.role !== 'extra');
 
@@ -783,8 +899,12 @@ export function buildScene() {
         removed += safe.removed;
         return safe.tags;
     };
-    const commonTags = edited('common', commonAuto, false);
-    const personBlocks = people.map((p, i) => ({ key: p.key, label: p.label, who: p.who, lead: leadFor(p.gender), tags: edited(p.key, personAuto[i], true, [adultFor(p.eg)]) }));
+    const commonPlain = edited('common', commonAuto, false);
+    const personPlain = people.map((p, i) => edited(p.key, personAuto[i], true, [adultFor(p.eg)]));
+    // Веса (этап 14) вшиваются в блок после правок и вычистки возраста. Без веса остаются теги с `#`, с готовым весом (из сохранённого персонажа) и без записи в st.wt
+    const weighted = (key, tags) => tags.map((t) => (String(t).includes('#') || isWeighted(t) ? t : withWeight(t, weightOf(st.wt, key, t), s.toggles)));
+    const commonTags = weighted('common', commonPlain);
+    const personBlocks = people.map((p, i) => ({ key: p.key, label: p.label, who: p.who, lead: leadFor(p.gender), tags: weighted(p.key, personPlain[i]) }));
 
     // Склеенный промт (Наистера, таверна, разбивка выключена): общее первым, потом персонажи; `#`-тегов и boy/girl нет
     const seen = new Set();
@@ -805,6 +925,34 @@ export function buildScene() {
         ...personBlocks.map((p, i) => (split
             ? { ...p, auto: personAuto[i], edit: (st.edits && st.edits[p.key]) || null }
             : { ...p, lead: '', tags: noInter(p.tags), auto: noInter(personAuto[i]), edit: (st.edits && st.edits[p.key]) || null })),
+    ];
+
+    // Список «Теги» (14б): каждый тег промта строкой. Чип из категории (деталь, действие, «Сцена») — с управлением, остальное — серая строка «авто»
+    const origin = { common: new Map() };
+    for (const [g, list] of Object.entries(env)) for (const t of list) origin.common.set(bare(t), { owner: ENV_OWNER, group: g, text: t });
+    for (const { e } of acts) origin.common.set(bare(e.t), { owner: ACT_OWNER, group: e.g, text: e.t });
+    for (const p of cast) {
+        const m = new Map();
+        for (const [g, t] of p.entries) m.set(bare(t), { owner: p.i, group: g, text: t });
+        for (const { e, def } of acts) if (def.k === 's' && e.who.includes(p.i)) m.set(bare(def.t), { owner: ACT_OWNER, group: e.g, text: e.t });
+        origin[blockKeyOf(p.i)] = m;
+    }
+    const rowItems = (blockKey, lead, plain) => {
+        const items = lead ? [{ kind: 'auto', text: lead }] : [];
+        for (const t of plain) {
+            const o = origin[blockKey]?.get(bare(t));
+            if (!o) {
+                items.push({ kind: 'auto', text: t });
+                continue;
+            }
+            const inter = String(t).includes('#');
+            items.push({ kind: 'chip', text: t, owner: o.owner, group: o.group, chip: o.text, weightable: !inter && !isWeighted(t), w: weightOf(st.wt, blockKey, t) });
+        }
+        return items;
+    };
+    const rows = [
+        { block: 'common', title: 'Общее', items: rowItems('common', '', commonPlain) },
+        ...personBlocks.map((p, i) => ({ block: p.key, title: charTitle(cast[i].i), items: rowItems(p.key, split ? p.lead : '', split ? personPlain[i] : noInter(personPlain[i])) })),
     ];
 
     const warnings = [];
@@ -837,6 +985,7 @@ export function buildScene() {
         positive: flat.join(', '),
         // NovelAI напрямую: base_caption + по блоку на персонажа (стиль gen.js добавит в базу)
         nai: split ? { base: commonTags.join(', '), chars: personBlocks.map((p) => [p.lead, ...p.tags].join(', ')) } : null,
+        rows,
         negative: withSafeNegative(negKept.join(', ')),
         negAlways: ANTI_CHILD_NEG,
         count: flat.length,
@@ -860,6 +1009,7 @@ export function currentSceneBuilt() {
 let col = null;       // левая колонка: разделы персонажей, «Поза и кадр», «Атмосфера»
 let pEdit = false;     // включён режим «Править» на карточке промта
 let side = null;      // кусок правой колонки: промт сцены
+let tagsEl = null;    // кусок правой колонки под блоком генерации: список «Теги»
 let onSceneChange = () => {};
 let renderedOnce = false;
 let libOpen = false;      // открыта ли «Библиотека поз»
@@ -902,7 +1052,55 @@ function getSel(owner, group) {
     return [...(st().chars[owner]?.sel?.[group] || [])];
 }
 
+/** Ключи блоков, где живёт вес чипа этого хозяина (действие — в общем блоке и у каждого персонажа: соло-действие дублируется в блок того, кто делает). */
+function weightBlocks(owner) {
+    if (owner === ENV_OWNER) return ['common'];
+    if (owner === ACT_OWNER) return ['common', ...LETTERS.map((_, i) => blockKeyOf(i))];
+    return [blockKeyOf(owner)];
+}
+
+/** Забыть вес снятого чипа: вернёшь его — он придёт без веса. */
+function dropWeights(owner, tag) {
+    const k = bare(tag);
+    for (const b of weightBlocks(owner)) {
+        if (st().wt?.[b]?.[k] === undefined) continue;
+        delete st().wt[b][k];
+        if (!Object.keys(st().wt[b]).length) delete st().wt[b];
+    }
+}
+
+/** Закрепы чипов категории у хозяина блока (копия). */
+function getPins(owner, group) {
+    if (owner === ACT_OWNER) return st().acts.filter((e) => e.g === group && e.pin).map((e) => e.t);
+    if (owner === ENV_OWNER) return [...(st().envPins[group] || [])];
+    return [...(st().chars[owner]?.pins?.[group] || [])];
+}
+
+function setPins(owner, group, list) {
+    if (owner === ACT_OWNER) {
+        const keep = new Set(list);
+        for (const e of st().acts) {
+            if (e.g !== group) continue;
+            if (keep.has(e.t)) e.pin = true;
+            else delete e.pin;
+        }
+        return;
+    }
+    const holder = owner === ENV_OWNER ? st().envPins : (st().chars[owner] && (st().chars[owner].pins = st().chars[owner].pins || {}));
+    if (!holder) return;
+    if (list.length) holder[group] = list;
+    else delete holder[group];
+}
+
 function setSel(owner, group, list) {
+    // что снято, у того уходят вес и закреп
+    const was = getSel(owner, group);
+    const now = new Set(list);
+    for (const t of was) if (!now.has(t)) dropWeights(owner, t);
+    if (owner !== ACT_OWNER) {
+        const pins = getPins(owner, group).filter((t) => now.has(t));
+        if (pins.length !== getPins(owner, group).length) setPins(owner, group, pins);
+    }
     if (owner === ACT_OWNER) {
         // выбрали чип — появилось действие (по умолчанию A → B, взаимное — A и B, соло — A); сняли — убрали; участники остальных не меняются
         const cur = st().acts.filter((e) => e.g === group);
@@ -1020,7 +1218,12 @@ function shotOptions() {
 
 function chipHtml(text, group, custom, chosen) {
     const on = chosen.has(text);
-    const main = `<button type="button" class="chm-det${custom ? ' chm-custom' : ''}${on ? ' chm-active' : ''}" data-d="${escapeHtml(text)}" aria-pressed="${on}">${escapeHtml(text)}</button>`;
+    const direct = isChipBanned(group, text);
+    const banned = direct || isCatBanned(group);
+    let title = 'Правый клик (долгий тап) — в бан';
+    if (direct) title = 'В бане: рандом не берёт. Клик выберет, правый клик вернёт в рандом';
+    else if (banned) title = 'Вся категория в бане: рандом не берёт, руками выбрать можно';
+    const main = `<button type="button" class="chm-det${custom ? ' chm-custom' : ''}${on ? ' chm-active' : ''}${banned ? ' chm-banned' : ''}" data-d="${escapeHtml(text)}" aria-pressed="${on}" title="${escapeHtml(title)}">${escapeHtml(text)}</button>`;
     if (!custom) return main;
     return `<span class="chm-det-wrap">${main}<button type="button" class="chm-det-x" data-group="${escapeHtml(group)}" data-d="${escapeHtml(text)}" title="Удалить свой тег" aria-label="Удалить свой тег ${escapeHtml(text)}">✕</button></span>`;
 }
@@ -1056,11 +1259,24 @@ function groupCount(owner, group) {
     return { n: all.filter((d) => chosen.has(d)).length, total: all.length };
 }
 
+/** Три кнопки в шапке категории: 🚫 бан категории, 📌 закрепить выбранное, 🎲 случайно только эту категорию. */
+function groupToolsHtml(owner, group) {
+    const chosen = getSel(owner, group);
+    const pins = new Set(getPins(owner, group));
+    const allPinned = chosen.length > 0 && chosen.every((t) => pins.has(t));
+    const banned = isCatBanned(group);
+    const pinTitle = !chosen.length ? 'Закрепить выбранное — сначала выбери что-нибудь' : (allPinned ? 'Открепить всё в категории' : 'Закрепить выбранное');
+    return `
+        <button type="button" class="chm-icon-btn chm-cat-ban${banned ? ' chm-active' : ''}" aria-pressed="${banned}" title="${banned ? 'Вернуть категорию в рандом' : 'Бан категории: рандом её не трогает'}"><i class="fa-solid fa-ban"></i></button>
+        <button type="button" class="chm-icon-btn chm-cat-pin${allPinned ? ' chm-active' : ''}" aria-pressed="${allPinned}" ${chosen.length ? '' : 'disabled'} title="${pinTitle}"><i class="fa-solid fa-thumbtack"></i></button>
+        <button type="button" class="chm-icon-btn chm-cat-dice" title="Случайно только эту категорию"><i class="fa-solid fa-dice"></i></button>`;
+}
+
 function groupHtml(owner, group) {
     const open = isGroupOpen(owner, group);
     const { n, total } = groupCount(owner, group);
     return `
-        <div class="chm-catbox chm-scene-grp${open ? ' chm-open' : ''}" data-owner="${owner}" data-group="${escapeHtml(group)}"${isHidden(group) ? ' hidden' : ''}>
+        <div class="chm-catbox chm-scene-grp${open ? ' chm-open' : ''}${isCatBanned(group) ? ' chm-cat-banned' : ''}" data-owner="${owner}" data-group="${escapeHtml(group)}"${isHidden(group) ? ' hidden' : ''}>
             <div class="chm-catbox-head">
                 <button type="button" class="chm-catbox-toggle" aria-expanded="${open}">
                     <i class="fa-solid fa-chevron-down chm-chev"></i>
@@ -1068,6 +1284,7 @@ function groupHtml(owner, group) {
                     <span class="chm-catbox-mode">· мультивыбор</span>
                 </button>
                 <span class="chm-catbox-count${n ? ' chm-has' : ''}">${n ? `${n} / ${total}` : total}</span>
+                <span class="chm-catbox-tools">${groupToolsHtml(owner, group)}</span>
             </div>
             <div class="chm-catbox-body">${chipsBodyHtml(owner, group)}</div>
         </div>`;
@@ -1085,6 +1302,9 @@ function renderGroup(owner, group) {
     const count = el.querySelector('.chm-catbox-count');
     count.textContent = n ? `${n} / ${total}` : String(total);
     count.classList.toggle('chm-has', Boolean(n));
+    el.classList.toggle('chm-cat-banned', isCatBanned(group));
+    const tools = el.querySelector('.chm-catbox-tools');
+    if (tools) tools.innerHTML = groupToolsHtml(owner, group);
     el.querySelector('.chm-catbox-body').innerHTML = chipsBodyHtml(owner, group);
     if (chipEditor && chipEditor.owner === owner && chipEditor.group === group) el.querySelector('.chm-det-input')?.focus({ preventScroll: true });
 }
@@ -1614,6 +1834,7 @@ function colHtml() {
                     <option value="always">NSFW: всегда</option>
                     <option value="never">NSFW: никогда</option>
                 </select>
+                <button type="button" class="chm-btn chm-scene-banlist" title="Бан-лист: всё, что не предлагает рандом"><i class="fa-solid fa-ban"></i> <span class="chm-scene-banlist-t">Бан-лист</span> <span class="chm-scene-banlist-n"></span></button>
                 <button type="button" class="chm-btn chm-scene-eye" title="Показать / скрыть категории" aria-expanded="false" aria-label="Разделы"><i class="fa-solid fa-eye"></i></button>
                 <div class="chm-secmenu" hidden></div>
             </span>
@@ -1637,10 +1858,10 @@ function partsHtml(built, editing) {
     if (!built.parts.length) return '<span class="chm-prompt-empty">// выбери позу слева</span>';
     const comma = '<span class="chm-pcomma">, </span>';
     return built.parts.map((p) => {
-        const added = new Set(((p.edit && p.edit.add) || []).map(tagKey));
+        const added = new Set(((p.edit && p.edit.add) || []).map(plainKey));
         const body = editing
             ? `<div class="chm-pedit-row">${p.lead ? `<span class="chm-pedit-lead">${escapeHtml(p.lead)},</span>` : ''}<textarea class="text_pole chm-pedit-area" data-key="${escapeHtml(p.key)}" rows="${Math.min(8, Math.max(2, Math.ceil(p.tags.join(', ').length / 42)))}" spellcheck="false" autocomplete="off">${escapeHtml(p.tags.join(', '))}</textarea></div>`
-            : `<div class="chm-scene-text">${[...(p.lead ? [p.lead] : []), ...p.tags].map((t) => `<span class="chm-ptag${/^panel \d+:/.test(t) ? ' chm-ptag-panel' : ''}${added.has(tagKey(t)) ? ' chm-ptag-add' : ''}">${escapeHtml(t)}</span>`).join(comma)}</div>`;
+            : `<div class="chm-scene-text">${[...(p.lead ? [p.lead] : []), ...p.tags].map((t) => `<span class="chm-ptag${/^panel \d+:/.test(t) ? ' chm-ptag-panel' : ''}${added.has(plainKey(t)) ? ' chm-ptag-add' : ''}">${escapeHtml(t)}</span>`).join(comma)}</div>`;
         return `
         <div class="chm-scene-part" data-key="${escapeHtml(p.key)}">
             <div class="chm-scene-part-l">${escapeHtml(p.label)}${p.who ? ` · ${escapeHtml(p.who)}` : ''}</div>
@@ -1653,8 +1874,13 @@ function partsHtml(built, editing) {
 /** «Правки: +2 −1 · Сбросить блок» (пусто, если правок у блока нет). */
 function peditInfoHtml(p) {
     const e = p.edit;
-    if (!e || (!e.add.length && !e.del.length)) return '';
-    return `Правки: +${e.add.length} −${e.del.length} · <button type="button" class="chm-linkbtn chm-pedit-reset" data-key="${escapeHtml(p.key)}">Сбросить блок</button>`;
+    const edited = Boolean(e && (e.add.length || e.del.length));
+    const nw = Object.keys(st().wt?.[p.key] || {}).length;
+    if (!edited && !nw) return '';
+    const bits = [];
+    if (edited) bits.push(`Правки: +${e.add.length} −${e.del.length}`);
+    if (nw) bits.push(`весов: ${nw}`);
+    return `${bits.join(' · ')} · <button type="button" class="chm-linkbtn chm-pedit-reset" data-key="${escapeHtml(p.key)}">Сбросить блок</button>`;
 }
 
 function sideHtml() {
@@ -1679,7 +1905,7 @@ function sideHtml() {
 }
 
 /** keepAreas: пока печатаешь в поле правки, сами поля не пересоздаём (иначе пропадёт курсор) — обновляем только остальное. */
-function renderSide(keepAreas = false) {
+function renderSide(keepAreas = false, skipList = false) {
     if (!side) return;
     const built = buildScene();
     side.querySelector('.chm-scene-count').textContent = `${built.count} тег.`;
@@ -1696,7 +1922,7 @@ function renderSide(keepAreas = false) {
     toggle.textContent = pEdit ? 'Готово' : 'Править';
     toggle.classList.toggle('chm-active', pEdit);
     side.querySelector('.chm-pedit-hint').hidden = !pEdit;
-    side.querySelector('.chm-pedit-resetall').hidden = !Object.keys(st().edits || {}).length;
+    side.querySelector('.chm-pedit-resetall').hidden = !Object.keys(st().edits || {}).length && !Object.keys(st().wt || {}).length;
     side.querySelector('.chm-scene-route').textContent = built.nai
         ? '// NovelAI: по персонажам (общее + блок на каждого) · Наистера и таверна: склеенно'
         : '// склеенно: общее, потом персонажи (разбивка по персонажам выключена в настройках)';
@@ -1706,6 +1932,7 @@ function renderSide(keepAreas = false) {
     const removed = side.querySelector('.chm-scene-removed');
     removed.hidden = !built.removed;
     removed.textContent = built.removed ? `// убрала ${built.removed} тег. про возраст` : '';
+    if (!skipList) renderTagList(built);
 }
 
 function onSideClick(e) {
@@ -1720,6 +1947,7 @@ function onSideClick(e) {
     const reset = t.closest('.chm-pedit-reset');
     if (reset) {
         delete s.edits[reset.dataset.key];
+        delete s.wt[reset.dataset.key];   // веса живут рядом с правками блока и сбрасываются вместе с ними
         renderSide();
         saveSettings();
         onSceneChange();
@@ -1727,6 +1955,7 @@ function onSideClick(e) {
     }
     if (t.closest('.chm-pedit-resetall')) {
         s.edits = {};
+        s.wt = {};
         renderSide();
         saveSettings();
         onSceneChange();
@@ -1740,12 +1969,38 @@ function onSideInput(e) {
     const key = area.dataset.key;
     const part = buildScene().parts.find((p) => p.key === key);
     if (!part) return;
-    const typed = splitList(area.value);
-    const typedKeys = new Set(typed.map(tagKey));
-    const autoKeys = new Set(part.auto.map(tagKey));
-    const del = part.auto.filter((t) => !typedKeys.has(tagKey(t)));
-    const add = cleanList(typed.filter((t) => !autoKeys.has(tagKey(t))));
-    if (add.length || del.length) st().edits[key] = { add, del };
+    // В поле теги с весами («1.2::тег::» или «(тег:1.2)»): вес уходит в st.wt, а правка (убрала / добавила) считается по тегу без веса
+    const items = splitList(area.value).map((raw) => ({ raw, ...parseWeighted(raw) }));
+    const autoMap = new Map(part.auto.map((t) => [bare(t), t]));
+    const seen = new Set(items.map((x) => bare(x.text)));
+    const del = part.auto.filter((t) => !seen.has(bare(t)));
+    const add = [];
+    const weightsOn = getSettings().toggles.weights;
+    const wt = st().wt;
+    const setW = (k, w) => {
+        const m = (wt[key] = wt[key] || {});
+        if (Math.abs(w - 1) < 0.001) delete m[k];
+        else m[k] = clampW(w);
+        if (!Object.keys(m).length) delete wt[key];
+    };
+    for (const it of items) {
+        const k = bare(it.text);
+        const a = autoMap.get(k);
+        if (a && isWeighted(a)) {
+            // тег уже пришёл с весом (из сохранённого персонажа): изменили запись — это правка «убрала старое, добавила новое»
+            if (tagKey(it.raw) !== tagKey(a)) {
+                del.push(a);
+                add.push(it.raw);
+            }
+            continue;
+        }
+        if (!a) add.push(it.text);
+        if (it.text.includes('#')) continue;
+        // тумблер «веса» выключен: поле показывает теги без весов, поэтому вес берём только у тега, где его вписали явно
+        if (weightsOn || it.w !== 1) setW(k, it.w);
+    }
+    const addClean = cleanList(add);
+    if (addClean.length || del.length) st().edits[key] = { add: addClean, del };
     else delete st().edits[key];
     saveSettings();
     renderSide(true);
@@ -1767,6 +2022,7 @@ function renderCol() {
     applyActToggles();
     renderSecMenu();
     renderCollapseLabel();
+    updateBanBtn();
 }
 
 /** Подготовить экран: загрузить каталоги и нарисовать выбор и промт. Зовётся при входе в режим. */
@@ -1804,7 +2060,8 @@ function rollScene() {
     const s = st();
     const L = s.locks;
     const premade = s.pmode === 'premade';
-    s.edits = {};   // «Случайная сцена» — полная пересборка: ручные правки промта сбрасываются
+    s.edits = {};   // «Случайная сцена» — полная пересборка: ручные правки промта и веса сбрасываются
+    s.wt = {};
 
     if (premade && !L.pose) {
         const pool = filteredPoses().filter((n) => !data.poses[n].empty && !(data.poses[n].third && !cardFilled(s.chars[2])));
@@ -1820,13 +2077,13 @@ function rollScene() {
     if (!L.env) {
         const own = premade ? data.poses[s.pose]?.place : null;
         for (const [g, [lo, hi]] of Object.entries(ENV_ROLL)) {
-            if (isHidden(g)) continue;
-            const pool = data.envGroups[g] || [];
+            if (isHidden(g) || isCatBanned(g)) continue;   // забаненная категория: рандом её выбор не трогает
+            const pins = getPins(ENV_OWNER, g).filter((t) => (s.env[g] || []).includes(t));   // закреплённые остаются
+            const pool = (data.envGroups[g] || []).filter((t) => !pins.includes(t) && !isChipBanned(g, t));
             const want = own && own.length ? 0 : Math.min(lo + Math.floor(Math.random() * (hi - lo + 1)), pool.length);
             const chosen = new Set();
             while (chosen.size < want) chosen.add(pick(pool));
-            if (chosen.size) s.env[g] = [...chosen];
-            else delete s.env[g];
+            setSel(ENV_OWNER, g, [...pins, ...chosen]);
         }
     }
     // Детали: у каждого персонажа свои, 2–5 встроенных чипов из его видимых категорий (кроме тела — это конструктор позы); замок персонажа держит.
@@ -1836,17 +2093,26 @@ function rollScene() {
     s.chars.forEach((card, i) => {
         if (card.lock) return;
         if (!a?.empty && !roleNeeded(a, i) && !cardFilled(card)) return;
-        const body = {};
-        for (const g of BODY_CATS) if (card.sel?.[g]) body[g] = card.sel[g];
-        card.sel = { ...body, ...rollSel(cats) };
+        // Остаётся: тело (конструктор позы), выбор забаненных категорий и закреплённые чипы; остальное перебрасывается
+        const keep = {};
+        for (const g of Object.keys(data.detGroups)) {
+            const cur = card.sel?.[g] || [];
+            const stay = BODY_CATS.includes(g) || isCatBanned(g) ? cur : cur.filter((t) => (card.pins?.[g] || []).includes(t));
+            if (stay.length) keep[g] = [...stay];
+        }
+        const sel = { ...keep };
+        for (const [g, list] of Object.entries(rollSel(cats, keep))) sel[g] = [...(sel[g] || []), ...list];
+        card.sel = sel;
+        card.pins = cleanPins(card.pins, card.sel);
     });
     renderCol();
     save();
 }
 
-/** 2–5 случайных встроенных чипов из видимых категорий → { категория: [теги] }. */
-function rollSel(cats) {
-    const pool = cats.flatMap((g) => (data.detGroups[g] || []).map((t) => [g, t]));
+/** 2–5 случайных встроенных чипов из видимых категорий (без забаненных) → { категория: [теги] }. */
+function rollSel(cats, taken = {}) {
+    // не берём: забаненные категории и чипы, а также то, что уже осталось (закреплённое)
+    const pool = cats.filter((g) => !isCatBanned(g)).flatMap((g) => (data.detGroups[g] || []).filter((t) => !isChipBanned(g, t) && !(taken[g] || []).includes(t)).map((t) => [g, t]));
     const sel = {};
     const want = Math.min(2 + Math.floor(Math.random() * 4), pool.length);
     const chosen = new Set();
@@ -1936,6 +2202,216 @@ function moveChar(i, dir) {
     save();
 }
 
+// ---------- Баны, закрепы и 🎲 категорий (этап 14а) ----------
+
+/** Счётчик на кнопке «Бан-лист». */
+function updateBanBtn() {
+    const n = banCount();
+    const el = col?.querySelector('.chm-scene-banlist-n');
+    if (el) el.textContent = n ? `(${n})` : '';
+}
+
+/** Бан-лист или бан поменялся: перерисовать чипы и шапки категорий у всех персонажей, обновить счётчик. */
+function refreshBans() {
+    for (const el of col?.querySelectorAll('.chm-scene-grp') || []) renderGroup(ownerOf(el), el.dataset.group);
+    updateBanBtn();
+}
+
+/** Перерисовать колонку целиком, не теряя прокрутку. */
+function renderColKeep() {
+    const top = col?.scrollTop || 0;
+    renderCol();
+    if (col) col.scrollTop = top;
+}
+
+/** Копия всего, что меняют бан чипа и ✕: выбор, закрепы, действия, веса (для «Отменить»). */
+function snapshotSel() {
+    const s = st();
+    return structuredClone({ chars: s.chars.map((c) => ({ sel: c.sel, pins: c.pins })), env: s.env, envPins: s.envPins, acts: s.acts, wt: s.wt });
+}
+
+function restoreSel(snap) {
+    const s = st();
+    snap.chars.forEach((c, i) => {
+        if (!s.chars[i]) return;
+        s.chars[i].sel = c.sel;
+        s.chars[i].pins = c.pins;
+    });
+    s.env = snap.env;
+    s.envPins = snap.envPins;
+    s.acts = snap.acts;
+    s.wt = snap.wt;
+}
+
+/** Забанить чип категории (бан общий для всех персонажей) и снять его с выбора у этого хозяина. Правый клик по забаненному возвращает его в рандом. */
+function banChipWithUndo(owner, group, text, onlyBan = false) {
+    if (!onlyBan && isChipBanned(group, text)) {
+        removeChipBan(group, text);
+        refreshBans();
+        saveSettings();
+        toast(`«${text}» снова в рандоме`);
+        return;
+    }
+    const snap = snapshotSel();
+    const sel = getSel(owner, group);
+    if (sel.includes(text)) setSel(owner, group, sel.filter((x) => x !== text));
+    const wasBanned = isChipBanned(group, text);
+    addChipBan(group, text);
+    renderGroup(owner, group);
+    refreshBans();
+    if (owner === ACT_OWNER) renderActRows();
+    renderSecMenu();
+    save();
+    showUndo(`«${text}» в бане`, () => {
+        if (!wasBanned) removeChipBan(group, text);
+        restoreSel(snap);
+        renderColKeep();
+        save();
+    });
+}
+
+/** 📌 у категории: закрепить всё выбранное; все уже закреплены — снять закреп со всех. */
+function togglePinGroup(owner, group) {
+    const chosen = getSel(owner, group);
+    if (!chosen.length) return;
+    const pins = new Set(getPins(owner, group));
+    setPins(owner, group, chosen.every((t) => pins.has(t)) ? [] : chosen);
+    renderGroup(owner, group);
+    save();
+}
+
+/**
+ * 🎲 у категории: незакреплённое в ней перебрасывается, закреплённое остаётся, забаненное не берётся.
+ * Сколько: 1–3 чипа в деталях, 1 действие во «Взаимодействии» (участники по умолчанию A → B), 1–2 в «Сцене».
+ * Свои чипы рандом не берёт. Замки не мешают: кубик нажали руками.
+ */
+function rollGroup(owner, group) {
+    if (isCatBanned(group)) {
+        toast('Категория в бане — рандом её не трогает');
+        return;
+    }
+    const pinned = new Set(getPins(owner, group));
+    const prev = new Set(getSel(owner, group).filter((t) => !pinned.has(t)));
+    const pool = builtinOf(group).filter((t) => !pinned.has(t) && !isChipBanned(group, t));
+    const [lo, hi] = owner === ACT_OWNER ? [1, 1] : (owner === ENV_OWNER ? [1, 2] : [1, 3]);
+    const want = Math.min(lo + Math.floor(Math.random() * (hi - lo + 1)), pool.length);
+    if (!want) {
+        toast('Нечего предложить: всё в бане или закреплено');
+        return;
+    }
+    // прошлый выбор не повторяем, пока есть из чего выбирать
+    const chosen = [];
+    const take = (list) => {
+        const rest = [...list];
+        while (chosen.length < want && rest.length) chosen.push(rest.splice(Math.floor(Math.random() * rest.length), 1)[0]);
+    };
+    take(pool.filter((t) => !prev.has(t)));
+    take(pool.filter((t) => prev.has(t)));
+    const kept = getSel(owner, group).filter((t) => pinned.has(t));
+    setSel(owner, group, [...kept, ...chosen]);
+    renderGroup(owner, group);
+    if (owner === ACT_OWNER) renderActRows();
+    renderSecMenu();
+    save();
+}
+
+/** Правый клик (на телефоне — долгое нажатие) по чипу: в бан, с полоской «Отменить»; по забаненному — вернуть. */
+function onContextMenu(e) {
+    if (!data) return;
+    const det = e.target.closest('.chm-det');
+    if (!det || det.classList.contains('chm-det-add') || det.dataset.d === undefined) return;
+    const grpEl = det.closest('.chm-scene-grp');
+    if (!grpEl) return;
+    e.preventDefault();
+    banChipWithUndo(ownerOf(grpEl), grpEl.dataset.group, det.dataset.d);
+}
+
+// ---------- Список «Теги» под картинкой (этап 14б) ----------
+
+function trowHtml(block, it) {
+    if (it.kind === 'auto') {
+        return `<div class="chm-row chm-row-auto chm-trow chm-trow-auto"><div class="chm-row-top"><span class="chm-row-name">${escapeHtml(it.text)}</span><span class="chm-badge" title="Добавлен сам: основа, пол, adult, теги позы, роли и действия. Поправить можно в режиме «Править» у промта">авто</span></div></div>`;
+    }
+    const pinned = getPins(it.owner, it.group).includes(it.chip);
+    const where = it.owner === ENV_OWNER ? 'сцена' : (it.owner === ACT_OWNER ? 'действие' : LETTERS[it.owner]);
+    return `
+        <div class="chm-row chm-trow${pinned ? ' chm-pinned' : ''}" data-block="${escapeHtml(block)}" data-owner="${it.owner}" data-group="${escapeHtml(it.group)}" data-d="${escapeHtml(it.chip)}">
+            <div class="chm-row-top">
+                <span class="chm-row-name" title="${escapeHtml(it.text)}">${escapeHtml(it.text)}</span>
+                <span class="chm-row-en" title="${escapeHtml(`${it.group} · ${where}`)}">${escapeHtml(it.group)} · ${escapeHtml(where)}</span>
+                <span class="chm-row-tools">
+                    ${it.weightable ? `<span class="chm-row-w">×${fmtW(it.w)}</span>` : ''}
+                    <button type="button" class="chm-row-btn chm-trow-pin${pinned ? ' chm-active' : ''}" title="${pinned ? 'Открепить' : 'Закрепить: рандом не уберёт'}"><i class="fa-solid fa-thumbtack"></i></button>
+                    <button type="button" class="chm-row-btn chm-trow-ban" title="В бан: уберу и больше не предложу"><i class="fa-solid fa-ban"></i></button>
+                    <button type="button" class="chm-row-btn chm-trow-x" title="Убрать из выбора"><i class="fa-solid fa-xmark"></i></button>
+                </span>
+            </div>
+            ${it.weightable ? `<input type="range" class="chm-trow-w" min="${W_MIN}" max="${W_MAX}" step="${W_STEP}" value="${it.w}" aria-label="Вес тега">` : ''}
+        </div>`;
+}
+
+/** Список «Теги»: по блокам (общее, персонажи) каждый тег промта строкой. */
+function renderTagList(built) {
+    if (!tagsEl) return;
+    const box = tagsEl.querySelector('.chm-scene-rows');
+    const note = tagsEl.querySelector('.chm-trow-note');
+    const weightsOn = getSettings().toggles.weights;
+    note.hidden = weightsOn;
+    note.textContent = weightsOn ? '' : '// веса выключены тумблером «веса» в режиме «Персонаж»: ползунки на месте, но в промт веса не идут';
+    const blocks = (built.rows || []).filter((b) => b.items.length);
+    if (!blocks.length) {
+        box.innerHTML = '<div class="chm-prompt-empty">// тут появятся теги сцены: выбери позу или чипы слева</div>';
+        return;
+    }
+    box.innerHTML = blocks.map((b) => `
+        <div class="chm-trow-head chm-mono-label">${escapeHtml(b.title)} · ${b.items.length}</div>
+        ${b.items.map((it) => trowHtml(b.block, it)).join('')}`).join('');
+}
+
+function onTagsClick(e) {
+    if (!data) return;
+    const row = e.target.closest('.chm-trow[data-group]');
+    if (!row) return;
+    const owner = ownerOf(row);
+    const group = row.dataset.group;
+    const chip = row.dataset.d;
+    if (e.target.closest('.chm-trow-pin')) {
+        const pins = getPins(owner, group);
+        setPins(owner, group, pins.includes(chip) ? pins.filter((x) => x !== chip) : [...pins, chip]);
+        renderGroup(owner, group);
+        save();
+        return;
+    }
+    if (e.target.closest('.chm-trow-x')) {
+        setSel(owner, group, getSel(owner, group).filter((x) => x !== chip));
+        renderGroup(owner, group);
+        if (owner === ACT_OWNER) renderActRows();
+        renderSecMenu();
+        save();
+        return;
+    }
+    if (e.target.closest('.chm-trow-ban')) banChipWithUndo(owner, group, chip, true);
+}
+
+/** Ползунок веса: меняем st.wt, обновляем промт; сам список не перерисовываем, чтобы не сбить ползунок. */
+function onTagsInput(e) {
+    const slider = e.target.closest?.('.chm-trow-w');
+    if (!slider || !data) return;
+    const row = slider.closest('.chm-trow');
+    const w = clampW(slider.value);
+    const block = row.dataset.block;
+    const wt = st().wt;
+    const m = (wt[block] = wt[block] || {});
+    const k = bare(row.dataset.d);
+    if (Math.abs(w - 1) < 0.001) delete m[k];
+    else m[k] = w;
+    if (!Object.keys(m).length) delete wt[block];
+    row.querySelector('.chm-row-w').textContent = `×${fmtW(w)}`;
+    saveSettings();
+    renderSide(false, true);
+    onSceneChange();
+}
+
 // ---------- События ----------
 
 function save() {
@@ -2000,6 +2476,35 @@ function onClick(e) {
         rollScene();
         return;
     }
+    // Шапка категории: 🚫 бан, 📌 закреп, 🎲 только эта категория
+    const catBan = t.closest('.chm-cat-ban');
+    if (catBan) {
+        const g = catBan.closest('.chm-scene-grp').dataset.group;
+        const on = toggleCatBan(g);
+        refreshBans();   // бан категории общий: шапки и чипы обновляются у всех персонажей
+        if (on) showUndo(`«${g}» в бане`, () => {
+            removeCatBan(g);
+            refreshBans();
+        });
+        return;
+    }
+    const catPin = t.closest('.chm-cat-pin');
+    if (catPin) {
+        const grpEl = catPin.closest('.chm-scene-grp');
+        togglePinGroup(ownerOf(grpEl), grpEl.dataset.group);
+        return;
+    }
+    const catDice = t.closest('.chm-cat-dice');
+    if (catDice) {
+        const grpEl = catDice.closest('.chm-scene-grp');
+        rollGroup(ownerOf(grpEl), grpEl.dataset.group);
+        return;
+    }
+    if (t.closest('.chm-scene-banlist')) {
+        setSecMenu(false);
+        openSceneBanList(refreshBans);
+        return;
+    }
     if (t.closest('.chm-pose-editcur')) {
         openPoseEditor(s.pose);
         return;
@@ -2053,6 +2558,7 @@ function onClick(e) {
     if (actX) {
         const row = actX.closest('.chm-act-row');
         const g = row.dataset.g;
+        dropWeights(ACT_OWNER, row.dataset.t);
         s.acts = s.acts.filter((x) => !(x.g === g && x.t === row.dataset.t));
         renderGroup(ACT_OWNER, g);
         renderActRows();
@@ -2074,7 +2580,10 @@ function onClick(e) {
         const idx = Number(t.closest('.chm-char-sec').dataset.idx);
         s.chars.splice(idx, 1);
         remapActs((i) => (i === idx ? -1 : (i > idx ? i - 1 : i)));
-        for (let i = s.chars.length; i < MAX_CHARS; i++) delete s.edits[LETTERS[i].toLowerCase()];   // правки блока убранного персонажа не висят
+        for (let i = s.chars.length; i < MAX_CHARS; i++) {   // правки и веса блока убранного персонажа не висят
+            delete s.edits[LETTERS[i].toLowerCase()];
+            delete s.wt[LETTERS[i].toLowerCase()];
+        }
         while (s.chars.length < MIN_CHARS) s.chars.push(emptyChar());
         renderChars();
         renderActRows();
@@ -2198,10 +2707,16 @@ function onClick(e) {
         const g = del.dataset.group;
         const d = del.dataset.d;
         s.customChips[g] = customList(g).filter((x) => x !== d);
+        removeChipBan(g, d);   // чипа больше нет — его бан, закрепы и веса уходят вместе с ним
+        for (const b of Object.keys(s.wt)) {
+            delete s.wt[b][bare(d)];
+            if (!Object.keys(s.wt[b]).length) delete s.wt[b];
+        }
         for (const c of s.chars) {
             if (!c.sel?.[g]) continue;
             c.sel[g] = c.sel[g].filter((x) => x !== d);
             if (!c.sel[g].length) delete c.sel[g];
+            c.pins = cleanPins(c.pins, c.sel);
         }
         s.acts = s.acts.filter((x) => !(x.g === g && x.t === d));
         renderActRows();
@@ -2209,8 +2724,10 @@ function onClick(e) {
             s.env[g] = s.env[g].filter((x) => x !== d);
             if (!s.env[g].length) delete s.env[g];
         }
+        s.envPins = cleanPins(s.envPins, s.env);
         renderGroupEverywhere(g);
         renderSecMenu();
+        updateBanBtn();
         save();
         return;
     }
@@ -2255,8 +2772,10 @@ function onClick(e) {
         s.shot = '';
         s.env = {};
         s.acts = [];
-        s.edits = {};   // «Очистить» тоже сбрасывает ручные правки промта
-        s.chars.forEach((c) => { c.sel = {}; });
+        s.edits = {};   // «Очистить» тоже сбрасывает ручные правки промта, веса и закрепы
+        s.wt = {};
+        s.envPins = {};
+        s.chars.forEach((c) => { c.sel = {}; c.pins = {}; });
         renderCol();
         save();
     }
@@ -2381,6 +2900,7 @@ export function initScene(mainEl, panelEl, callbacks = {}) {
     col.addEventListener('input', onInput);
     col.addEventListener('change', onChange);
     col.addEventListener('keydown', onKeydown);
+    col.addEventListener('contextmenu', onContextMenu);   // правый клик (долгий тап) по чипу — в бан
     // Клик мимо колонки тоже закрывает библиотеку, меню «Разделы» и ввод чипа
     document.addEventListener('click', (e) => {
         // composedPath: к этому моменту кликнутый элемент мог быть уже перерисован (отцеплен), contains() ошибся бы
@@ -2395,6 +2915,19 @@ export function initScene(mainEl, panelEl, callbacks = {}) {
     const head = panelEl.querySelector('.chm-panel-head');
     if (head) head.after(side);
     else panelEl.prepend(side);
+
+    // Список «Теги» — под блоком генерации (как у «Персонажа»)
+    tagsEl = document.createElement('div');
+    tagsEl.className = 'chm-scene-tags';
+    tagsEl.innerHTML = `
+        <div class="chm-rows-head"><span class="chm-mono-label">теги</span></div>
+        <div class="chm-set-hint chm-trow-note" hidden></div>
+        <div class="chm-rows chm-scene-rows"></div>`;
+    tagsEl.addEventListener('click', onTagsClick);
+    tagsEl.addEventListener('input', onTagsInput);
+    const gen = panelEl.querySelector('.chm-gen');
+    if (gen) gen.after(tagsEl);
+    else panelEl.append(tagsEl);
 }
 
 export function isSceneReady() {

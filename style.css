@@ -4048,3 +4048,92 @@ button.chm-row-name:hover {
     opacity: 0.6;
 }
 
+
+/* ---------- Сцена, этап 14: баны, закрепы и список «Теги» ---------- */
+
+/* Забаненный чип: зачёркнут и приглушён, как в «Персонаже» */
+.chm-det.chm-banned {
+    border-style: dotted;
+    text-decoration: line-through;
+    opacity: 0.4;
+}
+
+.chm-det.chm-banned:hover {
+    opacity: 0.7;
+}
+
+.chm-det.chm-banned.chm-active {
+    opacity: 0.75;
+}
+
+/* Кнопки в шапке категории сцены: те же, что у «Персонажа» (.chm-catbox-tools), чуть меньше отступ от счётчика */
+.chm-scene-grp .chm-catbox-tools {
+    margin-left: 6px;
+}
+
+.chm-scene-grp .chm-catbox-head {
+    flex-wrap: nowrap;
+}
+
+/* Кнопка «Бан-лист» рядом с глазом */
+.chm-scene-tools {
+    flex-wrap: wrap;
+}
+
+.chm-scene-banlist {
+    font-size: 0.8em;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.chm-scene-banlist-n {
+    color: var(--chm-accent);
+}
+
+@media (max-width: 520px) {
+    .chm-scene-banlist-t {
+        display: none;
+    }
+}
+
+/* Окошко бан-листа сцены: «Категория: тег ✕» */
+.chm-bl-x {
+    width: 28px;
+    height: 28px;
+}
+
+/* Список «Теги» под картинкой: только в режиме «Сцена» */
+.chm-overlay:not([data-view="scene"]) .chm-scene-tags {
+    display: none;
+}
+
+.chm-scene-tags {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.chm-trow-head {
+    margin-top: 6px;
+}
+
+.chm-trow-head:first-child {
+    margin-top: 0;
+}
+
+.chm-trow-w {
+    width: 100%;
+    margin: 8px 0 0;
+    accent-color: var(--chm-accent);
+    cursor: pointer;
+}
+
+/* «Авто»: серые строки без кнопок */
+.chm-trow-auto {
+    opacity: 0.6;
+}
+
+.chm-trow-auto .chm-row-name {
+    max-width: none;
+    font-weight: 600;
+}

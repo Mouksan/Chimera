@@ -4137,3 +4137,25 @@ button.chm-row-name:hover {
     max-width: none;
     font-weight: 600;
 }
+
+/* ---------- Сцена, этап 15: камера в «Сцене», переключатель позы наверху ---------- */
+
+/* Переключатель «Конструктор / Готовая поза» стоит слева в верхнем ряду, остальное прижато вправо */
+.chm-scene-tools .chm-pmode {
+    margin-right: auto;
+}
+
+/* Блок «Кадр»: замок + две категории камеры */
+.chm-cam-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+/* В комиксе камеру задают сами кадры */
+.chm-cam-block.chm-cam-off .chm-scene-groups,
+.chm-cam-block.chm-cam-off .chm-lock {
+    opacity: 0.45;
+    pointer-events: none;
+}

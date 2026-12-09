@@ -84,6 +84,14 @@ const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 const MIN_CHARS = 2;
 const MAX_CHARS = LETTERS.length;
 const ENV_OWNER = 'env';         // «хозяин» категорий раздела «Сцена» вместо номера персонажа
+// Этап 15: камера — две категории раздела «Сцена» (выбор лежит в st.env, как у остальных), но в промте они идут на прежнее место «ракурса»,
+// в конец общего блока, и не гасят место позы. «Ракурс» — можно несколько, «Крупность плана» — один чип.
+const CAM_GROUPS = {
+    'Ракурс': ['sideways', 'straight-on', 'upside-down', 'dutch angle', 'from below', 'from side', 'from above', 'from behind', 'high up', 'pov'],
+    'Крупность плана': ['close-up', 'cowboy shot', 'full body', 'upper body', 'portrait', 'wide shot', 'very wide shot', 'lower body', 'profile', 'group profile', 'medium shot'],
+};
+const CAM_NAMES = Object.keys(CAM_GROUPS);
+const SINGLE_CATS = new Set(['Крупность плана']);   // в категории выбирается только один чип
 const ENV_ROLL = { 'Локация': [1, 1], 'Атмосфера': [1, 3] };   // что бросает «Случайная сцена»: сколько чипов (от, до); сеттинг и обстановка — только руками
 const ACT_OWNER = 'act';         // «хозяин» категорий раздела «Взаимодействие»
 const LEGACY_EMPTY = '— пусто —';   // старая «пустая» поза этапов 8–9: теперь это режим «Конструктор»
@@ -168,6 +176,7 @@ function prepare(raw) {
     }
     return {
         ...raw,
+        envGroups: { ...CAM_GROUPS, ...raw.envGroups },   // камера (этап 15) — первые категории раздела «Сцена»
         adultCats: new Set(raw.actLayout.filter((g) => g.adult).flatMap((g) => g.cats)),   // категории «Интим» и «Особое» (прячутся кнопкой «18+»)
         actHome: Object.fromEntries(Object.entries(raw.actGroups).flatMap(([cat, list]) => list.map((a) => [a.t, cat]).reverse()).reverse()),   // тег действия → его категория (для миграции)
         origPoses: raw.poses,   // оригиналы каталога; data.poses = оригиналы + правки и копии из настроек (rebuildPoses)
@@ -478,10 +487,28 @@ function normalizeState() {
         if (data.detGroups[k] || data.envGroups[k] || data.actGroups[k]) st.ui.hidden[k] = Boolean(st.ui.hidden[k]);
         else delete st.ui.hidden[k];
     }
+    // Этап 15, один раз: прежний «Ракурс» (одна строка st.shot) становится чипами камеры. Чего среди чипов нет (например `pov crotch`) — свой чип
+    if (st.shot) {
+        const cur = st.env && typeof st.env === 'object' ? { ...st.env } : {};
+        for (const t of data.shots[st.shot] || []) {
+            const home = CAM_NAMES.find((g) => CAM_GROUPS[g].some((x) => tagKey(x) === tagKey(t)));
+            const g = home || 'Ракурс';
+            const chip = home ? CAM_GROUPS[g].find((x) => tagKey(x) === tagKey(t)) : t;
+            if (!home && !(st.customChips[g] || []).some((x) => tagKey(x) === tagKey(t))) st.customChips[g] = [...(st.customChips[g] || []), t];
+            cur[g] = [...new Set([...(Array.isArray(cur[g]) ? cur[g] : []), chip])];
+        }
+        st.env = cur;
+        st.shot = '';
+    }
+    if (st.v15 !== true) {   // раздел «Сцена» теперь первый и в нём камера: открываем его один раз, если не трогала
+        if (st.ui.open.env === undefined) st.ui.open.env = true;
+        st.v15 = true;
+    }
     const env = {};
     for (const g of Object.keys(data.envGroups)) {
         const valid = new Set([...data.envGroups[g], ...(st.customChips[g] || [])]);
         const list = [...new Set((Array.isArray(st.env?.[g]) ? st.env[g] : []).filter((t) => valid.has(t)))];
+        if (SINGLE_CATS.has(g)) list.splice(1);   // «один»: лишнее отрезаем
         if (list.length) env[g] = list;
     }
     st.env = env;
@@ -763,15 +790,13 @@ export function buildScene() {
 
     const a = builder ? BLANK : data.poses[st.pose];
 
-    // Ракурс: «без кадра» — берём из позы
-    const shotKey = st.shot && data.shots[st.shot] ? st.shot : data.firstShot;
-    const shotRaw = data.shots[shotKey] || [];
-    const shotTags = shotRaw.length ? shotRaw : (a.cam || []);
-
     // «Сцена»: сеттинг, локация, обстановка, атмосфера (в этом порядке); скрытая категория в промте не участвует
     const env = {};
     for (const g of Object.keys(data.envGroups)) env[g] = isHidden(g) ? [] : (st.env?.[g] || []);
-    const envTags = Object.values(env).flat();
+    // Камера (этап 15): чипы «Ракурса» и «Крупности плана»; ничего не выбрано — кадр берётся из готовой позы. Место позы они не гасят
+    const camTags = CAM_NAMES.flatMap((g) => env[g] || []);
+    const shotTags = camTags.length ? camTags : (a.cam || []);
+    const envTags = Object.entries(env).filter(([g]) => !CAM_NAMES.includes(g)).flatMap(([, list]) => list);
     // Место позы: выбран хоть один чип «Сцены» — место позы не используется; пусто — место позы, а если его нет, у готовых поз спальня (у «— пусто —» ничего)
     const placeTags = envTags.length ? [] : (a.place && a.place.length ? a.place : (a.empty ? [] : (data.fallbackPlace || [])));
 
@@ -995,7 +1020,7 @@ export function buildScene() {
         warnings,
         cardRoles,
         summary,
-        sceneInfo: { mode: builder ? 'builder' : 'premade', pose: builder ? '' : st.pose, acts: acts.map(({ e }) => ({ g: e.g, t: e.t, who: e.who, whom: e.whom })), shot: st.shot || '', env, charDetails: Object.fromEntries(cast.map((p) => [p.letter, p.details])), chars: charIds, comic: comicOn ? a.story.length : 0 },
+        sceneInfo: { mode: builder ? 'builder' : 'premade', pose: builder ? '' : st.pose, acts: acts.map(({ e }) => ({ g: e.g, t: e.t, who: e.who, whom: e.whom })), shot: camTags.join(', '), env: Object.fromEntries(Object.entries(env).filter(([g]) => !CAM_NAMES.includes(g))), charDetails: Object.fromEntries(cast.map((p) => [p.letter, p.details])), chars: charIds, comic: comicOn ? a.story.length : 0 },
     };
 }
 
@@ -1016,7 +1041,7 @@ let libOpen = false;      // открыта ли «Библиотека поз»
 let chipEditor = null;    // где открыт ввод своего чипа: { owner, group } (null — нигде)
 let secMenuOpen = false;  // открыто ли меню «Разделы» (категории)
 
-const POSE_SEC = { id: 'pose', title: 'Поза и кадр', en: 'POSE & FRAME' };
+const POSE_SEC = { id: 'pose', title: 'Поза', en: 'POSE' };   // видна только в режиме «Готовая поза»; кадр теперь в «Сцене»
 const ACT_SEC = { id: 'act', title: 'Взаимодействие', en: 'INTERACTION' };
 const ENV_SEC = { id: 'env', title: 'Сцена', en: 'SCENE' };
 
@@ -1093,6 +1118,7 @@ function setPins(owner, group, list) {
 }
 
 function setSel(owner, group, list) {
+    if (SINGLE_CATS.has(group) && list.length > 1) list = list.slice(-1);   // «один»: новый чип вытесняет прежний
     // что снято, у того уходят вес и закреп
     const was = getSel(owner, group);
     const now = new Set(list);
@@ -1206,14 +1232,6 @@ function updatePoseLabel() {
     }
 }
 
-function shotOptions() {
-    const cur = st().shot;
-    return Object.keys(data.shots).map((k, i) => {
-        const value = i === 0 ? '' : k;
-        return `<option value="${escapeHtml(value)}" ${value === cur ? 'selected' : ''}>${escapeHtml(k)}</option>`;
-    }).join('');
-}
-
 // ----- «Детали»: группы-категории и чипы со своим «＋» -----
 
 function chipHtml(text, group, custom, chosen) {
@@ -1281,7 +1299,7 @@ function groupHtml(owner, group) {
                 <button type="button" class="chm-catbox-toggle" aria-expanded="${open}">
                     <i class="fa-solid fa-chevron-down chm-chev"></i>
                     <span class="chm-catbox-title">${escapeHtml(group)}</span>
-                    <span class="chm-catbox-mode">· мультивыбор</span>
+                    <span class="chm-catbox-mode">· ${SINGLE_CATS.has(group) ? 'один' : 'мультивыбор'}</span>
                 </button>
                 <span class="chm-catbox-count${n ? ' chm-has' : ''}">${n ? `${n} / ${total}` : total}</span>
                 <span class="chm-catbox-tools">${groupToolsHtml(owner, group)}</span>
@@ -1316,9 +1334,9 @@ function renderGroupEverywhere(group) {
     }
 }
 
-function lockBtn(key) {
+function lockBtn(key, title = 'Не менять при «Случайной сцене»') {
     const on = Boolean(st().locks[key]);
-    return `<button type="button" class="chm-lock${on ? ' chm-active' : ''}" data-lock="${key}" aria-pressed="${on}" title="Не менять при «Случайной сцене»"><i class="fa-solid ${on ? 'fa-lock' : 'fa-lock-open'}"></i></button>`;
+    return `<button type="button" class="chm-lock${on ? ' chm-active' : ''}" data-lock="${key}" aria-pressed="${on}" title="${escapeHtml(title)}"><i class="fa-solid ${on ? 'fa-lock' : 'fa-lock-open'}"></i></button>`;
 }
 
 // ----- «Персонажи» -----
@@ -1427,14 +1445,21 @@ function renderComicRow() {
     col.querySelector('.chm-comic-hint').textContent = !story
         ? 'У этой позы нет сюжета — одна картинка'
         : (on ? 'В комиксе ракурс задаёт сам кадр' : '');
-    const shot = col.querySelector('.chm-scene-shot');
-    if (shot) shot.disabled = on;
+    // в комиксе камеру задают сами кадры: категории «Кадра» неактивны
+    const cam = col.querySelector('.chm-cam-block');
+    if (cam) {
+        cam.classList.toggle('chm-cam-off', on);
+        cam.querySelector('.chm-cam-hint').textContent = on
+            ? 'В комиксе ракурс задаёт сам кадр: выбор здесь не используется'
+            : 'Ракурс и крупность плана идут в общий блок. Если ничего не выбрано, кадр берётся из готовой позы';
+    }
 }
 
 // ----- Разделы -----
 
 function isSecHidden(id) {
     // раздел прячется, когда скрыты все его категории; «Взаимодействие» — ещё и в режиме «Готовая поза»
+    if (id === 'pose') return st().pmode !== 'premade';   // в «Конструкторе» позы нет: тело в персонажах, действия во «Взаимодействии»
     if (id === 'env') return Object.keys(data.envGroups).every(isHidden);
     if (id === 'act') return st().pmode === 'premade' || Object.keys(data.actGroups).every(isHidden);
     return false;
@@ -1465,7 +1490,7 @@ function anyGroupOpen() {
 
 function anySectionOpen() {
     if (st().chars.some((_, i) => isCharOpen(i))) return true;
-    return isSecOpen('pose') || (!isSecHidden('act') && isSecOpen('act')) || (!isSecHidden('env') && isSecOpen('env'));
+    return (!isSecHidden('pose') && isSecOpen('pose')) || (!isSecHidden('act') && isSecOpen('act')) || (!isSecHidden('env') && isSecOpen('env'));
 }
 
 /** Подпись кнопки сворачивания — как в «Персонаже»: «Свернуть всё» → «Свернуть разделы» → «Развернуть разделы». */
@@ -1759,11 +1784,6 @@ function colHtml() {
     const cats = CATS.map((c) => `<button type="button" class="chm-chip chm-scene-cat${c.id === s.cat ? ' chm-active' : ''}" data-cat="${c.id}">${escapeHtml(c.label)} <span class="chm-scene-cat-n">${data.counts[c.id] || 0}</span></button>`).join('');
 
     const pose = `
-        <div class="chm-pmode">
-            <button type="button" class="chm-chip chm-pmode-btn" data-pmode="builder">Конструктор</button>
-            <button type="button" class="chm-chip chm-pmode-btn" data-pmode="premade">Готовая поза</button>
-        </div>
-        <div class="chm-set-hint chm-pmode-hint">В режиме «Конструктор» готовая поза не используется</div>
         <div class="chm-frame-grid">
             <div class="chm-frame-cell chm-frame-pose">
                 <div class="chm-frame-label"><i class="fa-solid fa-people-arrows"></i> Поза / действие <button type="button" class="chm-pose-filter" hidden title="Сбросить категорию (она сужает «Случайную сцену» и ‹ ›)"></button> ${lockBtn('pose')}</div>
@@ -1776,10 +1796,6 @@ function colHtml() {
                     <button type="button" class="chm-btn chm-pose-editcur" title="Править позу" aria-label="Править позу"><i class="fa-solid fa-pen"></i></button>
                 </div>
             </div>
-            <div class="chm-frame-cell">
-                <div class="chm-frame-label"><i class="fa-solid fa-camera"></i> Ракурс ${lockBtn('shot')}</div>
-                <select class="text_pole chm-scene-shot">${shotOptions()}</select>
-            </div>
             <div class="chm-poselib" hidden>
                 <div class="chm-card-head"><i class="fa-solid fa-book-open"></i> Библиотека поз <span class="chm-scene-shown"></span></div>
                 <label class="chm-search chm-scene-search">
@@ -1790,7 +1806,7 @@ function colHtml() {
                 <div class="chm-scene-poses" role="listbox" aria-label="Поза"></div>
             </div>
         </div>
-        <div class="chm-set-hint">Место теперь в разделе «Сцена»</div>
+        <div class="chm-set-hint">Место и кадр теперь в разделе «Сцена»</div>
         <div class="chm-comic-row">
             <label class="chm-switch">
                 <input type="checkbox" class="chm-comic-toggle">
@@ -1814,12 +1830,22 @@ function colHtml() {
             <div class="chm-scene-groups">${grp.cats.map((g) => groupHtml(ACT_OWNER, g)).join('')}</div>
         </div>`).join('')}`;
 
-    const env = `
+    const cam = `
+        <div class="chm-cam-block">
+            <div class="chm-details-head">
+                <span class="chm-frame-label"><i class="fa-solid fa-camera"></i> Кадр</span>
+                ${lockBtn('shot', 'Случайная сцена не трогает ракурс и крупность плана')}
+            </div>
+            <div class="chm-set-hint chm-cam-hint"></div>
+            <div class="chm-scene-groups">${CAM_NAMES.map((g) => groupHtml(ENV_OWNER, g)).join('')}</div>
+        </div>`;
+
+    const env = `${cam}
         <div class="chm-details-head">
             <span class="chm-set-hint">Сеттинг, локация, обстановка и атмосфера идут в общий блок промта. Если выбран хоть один тег, место из позы не используется</span>
             ${lockBtn('env')}
         </div>
-        <div class="chm-scene-groups">${Object.keys(data.envGroups).map((g) => groupHtml(ENV_OWNER, g)).join('')}</div>`;
+        <div class="chm-scene-groups">${Object.keys(data.envGroups).filter((g) => !CAM_NAMES.includes(g)).map((g) => groupHtml(ENV_OWNER, g)).join('')}</div>`;
 
     return `
         <div class="chm-scene-bar">
@@ -1827,6 +1853,10 @@ function colHtml() {
             <button type="button" class="chm-btn chm-scene-reset" title="Сбросить ракурс, сцену, детали и действия (готовая поза остаётся)"><i class="fa-solid fa-rotate-left"></i> Очистить</button>
         </div>
         <div class="chm-scene-tools">
+            <div class="chm-pmode">
+                <button type="button" class="chm-chip chm-pmode-btn" data-pmode="builder" title="В режиме «Конструктор» готовая поза не используется">Конструктор</button>
+                <button type="button" class="chm-chip chm-pmode-btn" data-pmode="premade" title="Поза из библиотеки поз">Готовая поза</button>
+            </div>
             <button type="button" class="chm-btn chm-scene-collapse"></button>
             <span class="chm-scene-secwrap">
                 <select class="text_pole chm-nsfw" aria-label="NSFW" title="Авто: теги nsfw, explicit, uncensored ставятся, когда выбрано действие из «Интим» или «Особое» или включена готовая поза">
@@ -1839,6 +1869,8 @@ function colHtml() {
                 <div class="chm-secmenu" hidden></div>
             </span>
         </div>
+        ${sectionHtml(ENV_SEC, env)}
+        ${sectionHtml(POSE_SEC, pose)}
         <div class="chm-slots-head">
             <span class="chm-chars-summary chm-set-hint"></span>
             <button type="button" class="chm-btn chm-slot-swap" title="Поменять A и B местами вместе с их деталями: актив остаётся активом, меняются люди"><i class="fa-solid fa-right-left"></i> Поменять местами</button>
@@ -1848,9 +1880,7 @@ function colHtml() {
             <button type="button" class="chm-btn chm-char-add" title="До 5 персонажей"><i class="fa-solid fa-plus"></i> Добавить персонажа</button>
         </div>
         <div class="chm-set-hint">В режиме «Конструктор» ролей позы нет: актив и пассив считаются из выбранных действий, а в сцене те, у кого заполнена карточка, выбраны детали или кто участвует в действии. С готовой позой роли идут по порядку разделов: первый актив, второй пассив, третий (если у позы есть третий), остальные просто присутствуют в кадре. «Имя в промте» — латиницей, например Veyne: нужно, чтобы панели комикса ссылались на персонажей. У персонажа из «Моих» подставляется его имя, если оно латиницей.</div>
-        ${sectionHtml(POSE_SEC, pose)}
         ${sectionHtml(ACT_SEC, act)}
-        ${sectionHtml(ENV_SEC, env)}
 `;
 }
 
@@ -2053,7 +2083,7 @@ function pick(list) {
 /**
  * «Случайная сцена»: перебрасывает всё, что не закреплено замочком.
  * «Готовая поза»: поза из текущего списка (поза с третьим — только когда у карточки C кто-то есть); «Конструктор»: позу, действия и тело
- * (положение, ноги, голова и взгляд) не трогаем. Ракурс — без «обрезает…»; в «Сцене» локация и атмосфера (сеттинг и обстановка только руками),
+ * (положение, ноги, голова и взгляд) не трогаем. Камера — ракурс и крупность плана чипами (замок «Кадр»); в «Сцене» локация и атмосфера (сеттинг и обстановка только руками),
  * замок раздела держит; у каждого персонажа 2–5 своих деталей (замок персонажа держит).
  */
 function rollScene() {
@@ -2068,10 +2098,18 @@ function rollScene() {
         if (pool.length) s.pose = pick(pool);
     }
     if (!L.shot) {
-        const keys = Object.keys(data.shots);
-        const pool = keys.filter((k) => !k.includes('обрезает'));
-        const key = pick(pool.length ? pool : keys);
-        s.shot = key === keys[0] ? '' : key;
+        // Камера (этап 15): ракурс и крупность плана — каждая примерно в трети случаев остаётся пустой (кадр берётся из готовой позы, как раньше «без кадра»).
+        // Закреплённое остаётся, забаненное не берётся, забаненную категорию не трогаем
+        for (const g of CAM_NAMES) {
+            if (isHidden(g) || isCatBanned(g)) continue;
+            const pins = getPins(ENV_OWNER, g).filter((t) => (s.env[g] || []).includes(t));
+            if (pins.length) {
+                setSel(ENV_OWNER, g, pins);
+                continue;
+            }
+            const pool = CAM_GROUPS[g].filter((t) => !isChipBanned(g, t));
+            setSel(ENV_OWNER, g, pool.length && Math.random() >= 1 / 3 ? [pick(pool)] : []);
+        }
     }
     // Сцена: бросаем локацию и атмосферу (сеттинг и обстановку не трогаем). Если у готовой позы своё место, локацию и атмосферу очищаем — работает место позы
     if (!L.env) {
@@ -2291,9 +2329,13 @@ function rollGroup(owner, group) {
         return;
     }
     const pinned = new Set(getPins(owner, group));
+    if (SINGLE_CATS.has(group) && pinned.size) {
+        toast('Чип закреплён: перебрасывать нечего');
+        return;
+    }
     const prev = new Set(getSel(owner, group).filter((t) => !pinned.has(t)));
     const pool = builtinOf(group).filter((t) => !pinned.has(t) && !isChipBanned(group, t));
-    const [lo, hi] = owner === ACT_OWNER ? [1, 1] : (owner === ENV_OWNER ? [1, 2] : [1, 3]);
+    const [lo, hi] = owner === ACT_OWNER || CAM_NAMES.includes(group) ? [1, 1] : (owner === ENV_OWNER ? [1, 2] : [1, 3]);
     const want = Math.min(lo + Math.floor(Math.random() * (hi - lo + 1)), pool.length);
     if (!want) {
         toast('Нечего предложить: всё в бане или закреплено');
@@ -2759,7 +2801,10 @@ function onClick(e) {
         const d = det.dataset.d;
         const set = new Set(getSel(owner, g));
         if (set.has(d)) set.delete(d);
-        else set.add(d);
+        else {
+            if (SINGLE_CATS.has(g)) set.clear();
+            set.add(d);
+        }
         setSel(owner, g, [...set]);
         renderGroup(owner, g);
         if (owner === ACT_OWNER) renderActRows();
@@ -2830,9 +2875,6 @@ function onChange(e) {
     if (!data) return;
     if (e.target.closest('.chm-nsfw')) {
         st().nsfw = e.target.value;
-        save();
-    } else if (e.target.closest('.chm-scene-shot')) {
-        st().shot = e.target.value;
         save();
     } else if (e.target.closest('.chm-slot-src')) {
         const card = e.target.closest('.chm-slot');

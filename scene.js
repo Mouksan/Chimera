@@ -1444,6 +1444,8 @@ function renderComicRow() {
     const a = data?.poses[st().pose];
     const story = hasStory(a);
     const on = story && st().comic !== false;
+    // комикс бывает только у готовой позы: в «Конструкторе» поза от прошлого выбора не в счёте, камера свободна
+    const comicActive = on && st().pmode === 'premade';
     const toggle = col.querySelector('.chm-comic-toggle');
     if (!toggle) return;
     toggle.disabled = !story;
@@ -1455,8 +1457,8 @@ function renderComicRow() {
     // в комиксе камеру задают сами кадры: категории «Кадра» неактивны
     const cam = col.querySelector('.chm-cam-block');
     if (cam) {
-        cam.classList.toggle('chm-cam-off', on);
-        cam.querySelector('.chm-cam-hint').textContent = on
+        cam.classList.toggle('chm-cam-off', comicActive);
+        cam.querySelector('.chm-cam-hint').textContent = comicActive
             ? 'В комиксе ракурс задаёт сам кадр: выбор здесь не используется'
             : 'Ракурс и крупность плана идут в общий блок. Если ничего не выбрано, кадр берётся из готовой позы';
     }
@@ -2205,6 +2207,7 @@ function applyPmode() {
     const hint = col.querySelector('.chm-pmode-hint');
     if (hint) hint.hidden = !builder;
     if (builder && libOpen) setLib(false);
+    renderComicRow();   // камера тускнеет только в комиксе готовой позы
 }
 
 /** Полоска «Выбрано»: по строке на действие, буквами отмечены участники (кто → кому). */

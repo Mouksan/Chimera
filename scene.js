@@ -27,6 +27,8 @@
 // Баны, закрепы и список «Теги» (14): у каждой категории (деталей, «Взаимодействия», «Сцены») в шапке 🚫 / 📌 / 🎲, правый клик по чипу — бан (рандом его не берёт, руками выбрать можно).
 // Закреп чипа держит его при «Случайной сцене» и 🎲 (у персонажа — в card.pins, у «Сцены» — st.envPins, у действий — флаг pin). 🎲 категории — единственный рандом для тела и действий.
 // Под картинкой список «Теги»: каждый тег промта строкой; у чипов из категорий вес (st.wt по блокам, вшивается в блок после правок), 📌, 🚫, ✕; остальное — серые строки «авто».
+// Поиск, «Назад» и веса (16): одно поле поиска сверху ищет чипы по английскому тексту тега и по названию категории во всех разделах (совпавшие категории раскрываются сами,
+// выбранные чипы видны всегда); «↶» откатывает «Случайную сцену», «Очистить», 🎲 категории и бан чипа (20 шагов, в памяти); у веса двойной клик возвращает ×1, у списка «Теги» есть «Сбросить веса».
 // Безопасность (safety.js) вшита: adult man / adult woman / adult в каждом блоке, анти-детские теги в негативе,
 // вычистка тегов про возраст.
 
@@ -601,7 +603,7 @@ function bare(tag) {
 // ----- Веса (этап 14) -----
 const W_MIN = 0.5;
 const W_MAX = 2;
-const W_STEP = 0.05;
+const W_STEP = 0.1;
 
 function fmtW(w) {
     return String(Math.round(w * 100) / 100);
@@ -1035,6 +1037,9 @@ let col = null;       // левая колонка: разделы персон�
 let pEdit = false;     // включён режим «Править» на карточке промта
 let side = null;      // кусок правой колонки: промт сцены
 let tagsEl = null;    // кусок правой колонки под блоком генерации: список «Теги»
+let chipQuery = '';   // что набрано в поиске по чипам (не сохраняется)
+const HISTORY_MAX = 20;
+const history = [];   // снимки для «Назад»; лежат в памяти и сбрасываются перезагрузкой страницы
 let onSceneChange = () => {};
 let renderedOnce = false;
 let libOpen = false;      // открыта ли «Библиотека поз»
@@ -1325,6 +1330,7 @@ function renderGroup(owner, group) {
     if (tools) tools.innerHTML = groupToolsHtml(owner, group);
     el.querySelector('.chm-catbox-body').innerHTML = chipsBodyHtml(owner, group);
     if (chipEditor && chipEditor.owner === owner && chipEditor.group === group) el.querySelector('.chm-det-input')?.focus({ preventScroll: true });
+    applySearch();
 }
 
 /** Свои чипы общие для категории: появился или пропал чип — обновляем эту категорию у всех персонажей. */
@@ -1409,6 +1415,7 @@ function renderChars() {
     if (!body) return;
     body.innerHTML = st().chars.map((_, i) => charSecHtml(i)).join('');
     renderCharsMeta();
+    applySearch();
 }
 
 /** Роли на чипах, заголовки разделов, строка «В сцене: …», подсказки пустых карточек и состояние кнопок — по текущей сборке. */
@@ -1851,7 +1858,13 @@ function colHtml() {
         <div class="chm-scene-bar">
             <button type="button" class="chm-btn chm-scene-roll" title="Перебросить всё, что не закреплено замочком"><i class="fa-solid fa-dice"></i> Случайная сцена</button>
             <button type="button" class="chm-btn chm-scene-reset" title="Сбросить ракурс, сцену, детали и действия (готовая поза остаётся)"><i class="fa-solid fa-rotate-left"></i> Очистить</button>
+            <button type="button" class="chm-btn chm-scene-undo" title="Откатить последний рандом или сброс" aria-label="Назад" disabled><i class="fa-solid fa-clock-rotate-left"></i></button>
         </div>
+        <label class="chm-search chm-chipsearch">
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            <input type="search" class="chm-search-input chm-chipq" placeholder="Найти чип: например, collar" autocomplete="off" spellcheck="false" value="${escapeHtml(chipQuery)}">
+        </label>
+        <div class="chm-set-hint chm-chipq-empty" hidden>Ничего не нашлось</div>
         <div class="chm-scene-tools">
             <div class="chm-pmode">
                 <button type="button" class="chm-chip chm-pmode-btn" data-pmode="builder" title="В режиме «Конструктор» готовая поза не используется">Конструктор</button>
@@ -2053,6 +2066,8 @@ function renderCol() {
     renderSecMenu();
     renderCollapseLabel();
     updateBanBtn();
+    updateUndoBtn();
+    applySearch();
 }
 
 /** Подготовить экран: загрузить каталоги и нарисовать выбор и промт. Зовётся при входе в режим. */
@@ -2087,6 +2102,7 @@ function pick(list) {
  * замок раздела держит; у каждого персонажа 2–5 своих деталей (замок персонажа держит).
  */
 function rollScene() {
+    pushHistory();
     const s = st();
     const L = s.locks;
     const premade = s.pmode === 'premade';
@@ -2240,6 +2256,107 @@ function moveChar(i, dir) {
     save();
 }
 
+// ---------- Поиск по чипам (этап 16а) ----------
+
+/** Показать только подходящие чипы: по тексту тега и по названию категории. Совпавшие категории и разделы раскрываются сами (сохранённое «открыто / закрыто» не трогаем), выбранные чипы видны всегда. */
+function applySearch() {
+    if (!col || !data) return;
+    const q = normQuery(chipQuery);
+    const empty = col.querySelector('.chm-chipq-empty');
+    if (!q) {
+        if (col.classList.contains('chm-searching')) {
+            col.classList.remove('chm-searching');
+            col.querySelectorAll('.chm-q-hide, .chm-q-open, .chm-q-none').forEach((el) => el.classList.remove('chm-q-hide', 'chm-q-open', 'chm-q-none'));
+        }
+        if (empty) empty.hidden = true;
+        return;
+    }
+    col.classList.add('chm-searching');
+    let any = false;
+    for (const grp of col.querySelectorAll('.chm-scene-grp')) {
+        let hit = false;
+        if (!grp.hidden) {
+            const nameHit = normQuery(grp.dataset.group).includes(q);
+            for (const chip of grp.querySelectorAll('.chm-det')) {
+                const wrap = chip.closest('.chm-det-wrap') || chip;
+                if (chip.dataset.d === undefined) {   // кнопка «＋» на время поиска не нужна
+                    wrap.classList.add('chm-q-hide');
+                    continue;
+                }
+                const match = nameHit || normQuery(chip.dataset.d).includes(q);
+                if (match) hit = true;
+                wrap.classList.toggle('chm-q-hide', !(match || chip.classList.contains('chm-active')));
+            }
+            hit = hit || nameHit;
+        }
+        grp.classList.toggle('chm-q-open', hit);
+        grp.classList.toggle('chm-q-none', !hit);
+        if (hit) any = true;
+    }
+    for (const sec of col.querySelectorAll('.chm-scene-sec')) {
+        const hit = Boolean(sec.querySelector('.chm-scene-grp.chm-q-open'));
+        sec.classList.toggle('chm-q-open', hit);
+        sec.classList.toggle('chm-q-none', !hit);
+    }
+    for (const box of col.querySelectorAll('.chm-act-group, .chm-cam-block')) {
+        box.classList.toggle('chm-q-none', !box.querySelector('.chm-scene-grp.chm-q-open'));
+    }
+    if (empty) empty.hidden = any;
+}
+
+// ---------- «Назад» (этап 16б) ----------
+
+function updateUndoBtn() {
+    const btn = col?.querySelector('.chm-scene-undo');
+    if (btn) btn.disabled = !history.length;
+}
+
+/** Снимок всего, что меняют рандом и сброс: поза, окружение с камерой, действия, выбор и закрепы персонажей, правки и веса. */
+function pushHistory(extra = {}) {
+    const s = st();
+    const snap = structuredClone({
+        pose: s.pose,
+        env: s.env,
+        envPins: s.envPins,
+        acts: s.acts,
+        edits: s.edits,
+        wt: s.wt,
+        chars: s.chars.map((c) => ({ sel: c.sel, pins: c.pins })),
+    });
+    Object.assign(snap, extra);   // extra.unban — бан, который этот шаг добавил: откат его снимает
+    history.push(snap);
+    if (history.length > HISTORY_MAX) history.shift();
+    updateUndoBtn();
+    return snap;
+}
+
+function restoreSnapshot(snap) {
+    const s = st();
+    s.pose = snap.pose;
+    s.env = snap.env;
+    s.envPins = snap.envPins;
+    s.acts = snap.acts;
+    s.edits = snap.edits;
+    s.wt = snap.wt;
+    snap.chars.forEach((c, i) => {
+        if (!s.chars[i]) return;
+        s.chars[i].sel = c.sel;
+        s.chars[i].pins = c.pins;
+    });
+    if (snap.unban) removeChipBan(snap.unban.group, snap.unban.text);
+}
+
+/** «Назад»: вернуть состояние до последнего рандома, сброса, 🎲 или бана чипа. */
+function undoScene() {
+    const snap = history.pop();
+    if (!snap) return false;
+    restoreSnapshot(snap);
+    renderColKeep();
+    save();
+    updateUndoBtn();
+    return true;
+}
+
 // ---------- Баны, закрепы и 🎲 категорий (этап 14а) ----------
 
 /** Счётчик на кнопке «Бан-лист». */
@@ -2291,9 +2408,10 @@ function banChipWithUndo(owner, group, text, onlyBan = false) {
         return;
     }
     const snap = snapshotSel();
+    const wasBanned = isChipBanned(group, text);
+    const entry = pushHistory(wasBanned ? {} : { unban: { group, text } });
     const sel = getSel(owner, group);
     if (sel.includes(text)) setSel(owner, group, sel.filter((x) => x !== text));
-    const wasBanned = isChipBanned(group, text);
     addChipBan(group, text);
     renderGroup(owner, group);
     refreshBans();
@@ -2301,6 +2419,11 @@ function banChipWithUndo(owner, group, text, onlyBan = false) {
     renderSecMenu();
     save();
     showUndo(`«${text}» в бане`, () => {
+        // если после бана ничего не откатывали и не бросали, это тот же шаг «Назад»
+        if (history[history.length - 1] === entry) {
+            undoScene();
+            return;
+        }
         if (!wasBanned) removeChipBan(group, text);
         restoreSel(snap);
         renderColKeep();
@@ -2350,6 +2473,7 @@ function rollGroup(owner, group) {
     take(pool.filter((t) => !prev.has(t)));
     take(pool.filter((t) => prev.has(t)));
     const kept = getSel(owner, group).filter((t) => pinned.has(t));
+    pushHistory();
     setSel(owner, group, [...kept, ...chosen]);
     renderGroup(owner, group);
     if (owner === ACT_OWNER) renderActRows();
@@ -2382,13 +2506,13 @@ function trowHtml(block, it) {
                 <span class="chm-row-name" title="${escapeHtml(it.text)}">${escapeHtml(it.text)}</span>
                 <span class="chm-row-en" title="${escapeHtml(`${it.group} · ${where}`)}">${escapeHtml(it.group)} · ${escapeHtml(where)}</span>
                 <span class="chm-row-tools">
-                    ${it.weightable ? `<span class="chm-row-w">×${fmtW(it.w)}</span>` : ''}
+                    ${it.weightable ? `<span class="chm-row-w" title="Двойной клик — вернуть ×1">×${fmtW(it.w)}</span>` : ''}
                     <button type="button" class="chm-row-btn chm-trow-pin${pinned ? ' chm-active' : ''}" title="${pinned ? 'Открепить' : 'Закрепить: рандом не уберёт'}"><i class="fa-solid fa-thumbtack"></i></button>
                     <button type="button" class="chm-row-btn chm-trow-ban" title="В бан: уберу и больше не предложу"><i class="fa-solid fa-ban"></i></button>
                     <button type="button" class="chm-row-btn chm-trow-x" title="Убрать из выбора"><i class="fa-solid fa-xmark"></i></button>
                 </span>
             </div>
-            ${it.weightable ? `<input type="range" class="chm-trow-w" min="${W_MIN}" max="${W_MAX}" step="${W_STEP}" value="${it.w}" aria-label="Вес тега">` : ''}
+            ${it.weightable ? `<input type="range" class="chm-trow-w" min="${W_MIN}" max="${W_MAX}" step="${W_STEP}" value="${it.w}" aria-label="Вес тега" title="Двойной клик — вернуть ×1">` : ''}
         </div>`;
 }
 
@@ -2400,6 +2524,7 @@ function renderTagList(built) {
     const weightsOn = getSettings().toggles.weights;
     note.hidden = weightsOn;
     note.textContent = weightsOn ? '' : '// веса выключены тумблером «веса» в режиме «Персонаж»: ползунки на месте, но в промт веса не идут';
+    tagsEl.querySelector('.chm-tags-resetw').hidden = !Object.keys(st().wt || {}).length;
     const blocks = (built.rows || []).filter((b) => b.items.length);
     if (!blocks.length) {
         box.innerHTML = '<div class="chm-prompt-empty">// тут появятся теги сцены: выбери позу или чипы слева</div>';
@@ -2412,6 +2537,11 @@ function renderTagList(built) {
 
 function onTagsClick(e) {
     if (!data) return;
+    if (e.target.closest('.chm-tags-resetw')) {
+        st().wt = {};
+        save();   // веса уходят из промта, список перерисуется без ползунков не на единице
+        return;
+    }
     const row = e.target.closest('.chm-trow[data-group]');
     if (!row) return;
     const owner = ownerOf(row);
@@ -2435,6 +2565,16 @@ function onTagsClick(e) {
     if (e.target.closest('.chm-trow-ban')) banChipWithUndo(owner, group, chip, true);
 }
 
+/** Двойной клик по ползунку или по подписи веса возвращает ×1. */
+function onTagsDblClick(e) {
+    if (!data || !e.target.closest?.('.chm-trow-w, .chm-row-w')) return;
+    const row = e.target.closest('.chm-trow');
+    const slider = row?.querySelector('.chm-trow-w');
+    if (!slider) return;
+    slider.value = '1';
+    onTagsInput({ target: slider });
+}
+
 /** Ползунок веса: меняем st.wt, обновляем промт; сам список не перерисовываем, чтобы не сбить ползунок. */
 function onTagsInput(e) {
     const slider = e.target.closest?.('.chm-trow-w');
@@ -2449,6 +2589,7 @@ function onTagsInput(e) {
     else m[k] = w;
     if (!Object.keys(m).length) delete wt[block];
     row.querySelector('.chm-row-w').textContent = `×${fmtW(w)}`;
+    tagsEl.querySelector('.chm-tags-resetw').hidden = !Object.keys(wt).length;
     saveSettings();
     renderSide(false, true);
     onSceneChange();
@@ -2813,7 +2954,12 @@ function onClick(e) {
         return;
     }
 
+    if (t.closest('.chm-scene-undo')) {
+        undoScene();
+        return;
+    }
     if (t.closest('.chm-scene-reset')) {
+        pushHistory();
         s.shot = '';
         s.env = {};
         s.acts = [];
@@ -2828,6 +2974,15 @@ function onClick(e) {
 
 /** Enter сохраняет свой чип, Esc отменяет ввод (и не закрывает окно). */
 function onKeydown(e) {
+    const q = e.target.closest?.('.chm-chipq');
+    if (q && e.key === 'Escape' && q.value) {   // Esc в поиске очищает его (и не закрывает окно)
+        e.preventDefault();
+        e.stopPropagation();
+        q.value = '';
+        chipQuery = '';
+        applySearch();
+        return;
+    }
     const pe = e.target.closest?.('.chm-pose-edit');
     if (pe && (e.key === 'Enter' || e.key === ' ')) {
         e.preventDefault();
@@ -2852,6 +3007,11 @@ function onKeydown(e) {
 
 function onInput(e) {
     if (!data) return;
+    if (e.target.closest('.chm-chipq')) {
+        chipQuery = e.target.value;
+        applySearch();
+        return;
+    }
     if (e.target.closest('.chm-scene-q')) {
         st().q = e.target.value;
         renderPoseList();
@@ -2962,11 +3122,12 @@ export function initScene(mainEl, panelEl, callbacks = {}) {
     tagsEl = document.createElement('div');
     tagsEl.className = 'chm-scene-tags';
     tagsEl.innerHTML = `
-        <div class="chm-rows-head"><span class="chm-mono-label">теги</span></div>
+        <div class="chm-rows-head"><span class="chm-mono-label">теги</span> <button type="button" class="chm-linkbtn chm-tags-resetw" title="Вернуть всем тегам вес ×1" hidden>Сбросить веса</button></div>
         <div class="chm-set-hint chm-trow-note" hidden></div>
         <div class="chm-rows chm-scene-rows"></div>`;
     tagsEl.addEventListener('click', onTagsClick);
     tagsEl.addEventListener('input', onTagsInput);
+    tagsEl.addEventListener('dblclick', onTagsDblClick);
     const gen = panelEl.querySelector('.chm-gen');
     if (gen) gen.after(tagsEl);
     else panelEl.append(tagsEl);

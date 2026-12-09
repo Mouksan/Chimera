@@ -4159,3 +4159,59 @@ button.chm-row-name:hover {
     opacity: 0.45;
     pointer-events: none;
 }
+
+/* ---------- Сцена, этап 16: поиск по чипам, «Назад», веса ---------- */
+
+.chm-chipsearch {
+    flex: none;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.chm-scene-undo {
+    flex: none;
+}
+
+.chm-scene-undo:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+/* Пока что-то набрано в поиске: лишнее прячем, совпавшее раскрываем (сохранённое «открыто / закрыто» не трогаем) */
+.chm-searching .chm-q-hide,
+.chm-searching .chm-q-none {
+    display: none !important;
+}
+
+.chm-searching .chm-sec.chm-q-open > .chm-sec-body {
+    display: flex;
+}
+
+.chm-searching .chm-scene-grp.chm-q-open > .chm-catbox-body {
+    display: flex;
+}
+
+.chm-searching .chm-slots-head,
+.chm-searching .chm-chars-foot,
+.chm-searching > .chm-set-hint:not(.chm-chipq-empty) {
+    display: none;
+}
+
+.chm-searching .chm-sec-body > :not(.chm-scene-groups):not(.chm-act-group):not(.chm-cam-block) {
+    display: none;
+}
+
+.chm-searching .chm-cam-block > :not(.chm-scene-groups) {
+    display: none;
+}
+
+/* «Сбросить веса» в шапке списка «Теги» */
+.chm-tags-resetw {
+    margin-left: auto;
+}
+
+.chm-scene-tags .chm-rows-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}

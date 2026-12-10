@@ -4215,3 +4215,75 @@ button.chm-row-name:hover {
     align-items: center;
     gap: 8px;
 }
+
+/* ---------- Сцена, этап 17: «Мои сцены» ---------- */
+
+.chm-scene-bar {
+    flex-wrap: wrap;
+}
+
+.chm-scene-mine {
+    flex: none;
+}
+
+@media (max-width: 520px) {
+    .chm-scene-mine-t {
+        display: none;
+    }
+}
+
+/* Блок сохранения в окне */
+.chm-sc-save {
+    margin: 0 0 10px;
+}
+
+.chm-sc-savebtns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.chm-sc-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.chm-sc-tabs {
+    display: flex;
+    gap: 6px;
+}
+
+.chm-sc-badge {
+    display: inline-block;
+    padding: 0 7px;
+    margin-right: 4px;
+    border: 1px solid var(--chm-border);
+    border-radius: 999px;
+    font-size: 0.8em;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--chm-accent);
+}
+
+/* Редактор: обложка */
+.chm-sc-coverrow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.chm-sc-cover {
+    width: 96px;
+    height: 96px;
+    flex: none;
+}
+
+.chm-sc-coverbtns {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}

@@ -6,6 +6,7 @@
 
 import { ctx, getSettings, saveSettings, makeId } from './store.js';
 import { stripUnsafeText, withSafeNegative } from './safety.js';
+import { takeSnapshot, rememberScene } from './scenes.js';
 
 const LOG = '[Chimera]';
 export const FOLDER = 'Chimera';
@@ -393,6 +394,8 @@ export function keyMissing() {
 export async function generatePreview(built, hooks = {}) {
     if (job) throw new Error('already generating');
     const s = getSettings();
+    // «Мои сцены»: снимок снимаем сразу, до генерации — пока рисуется картинка, чипы можно щёлкать дальше
+    const sceneSnap = built.sceneInfo ? takeSnapshot() : null;
     const provider = s.provider === 'naistera' ? 'naistera' : 'novelai';
     const style = activeStyle();
     // «Сцена»: защита «только взрослые» вшита — теги про возраст чистятся из плюса даже после стиля,
@@ -480,6 +483,7 @@ export async function generatePreview(built, hooks = {}) {
         s.previews.unshift(entry);
         s.currentPreviewId = entry.id;
         saveSettings();
+        if (sceneSnap) rememberScene(sceneSnap, entry.id);   // сцена попадает в «Недавние»
         return entry;
     } finally {
         job = null;
@@ -498,6 +502,7 @@ export async function deletePreview(id) {
     const fileGone = await deleteImageFile(entry.path);
     s.previews = s.previews.filter((p) => p.id !== id);
     for (const c of s.characters) if (c.coverId === id) c.coverId = null;
+    for (const x of [...s.scenes, ...s.sceneRecent]) if (x.coverId === id) x.coverId = null;   // обложки сцен
     if (s.currentPreviewId === id) s.currentPreviewId = s.previews[0]?.id || null;
     saveSettings();
     return fileGone;

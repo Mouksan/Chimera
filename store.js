@@ -77,6 +77,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
     characters: [],
     loadedCharId: null,      // какой персонаж сейчас загружен (null — никакой)
 
+    // этап 17: «Мои сцены» — scenes (избранное) и sceneRecent (последние нарисованные), структура в scenes.js
+    scenes: [],
+    sceneRecent: [],
+
     // «Сцена 18+»: тумблер в настройках (по умолчанию выключено) и режим окна
     sceneEnabled: false,
     sceneSplit: true,        // NovelAI напрямую получает сцену блоками по персонажам (общее + по блоку на каждого)

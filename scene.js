@@ -29,6 +29,8 @@
 // Под картинкой список «Теги»: каждый тег промта строкой; у чипов из категорий вес (st.wt по блокам, вшивается в блок после правок), 📌, 🚫, ✕; остальное — серые строки «авто».
 // Поиск, «Назад» и веса (16): одно поле поиска сверху ищет чипы по английскому тексту тега и по названию категории во всех разделах (совпавшие категории раскрываются сами,
 // выбранные чипы видны всегда); «↶» откатывает «Случайную сцену», «Очистить», 🎲 категории и бан чипа (20 шагов, в памяти); у веса двойной клик возвращает ×1, у списка «Теги» есть «Сбросить веса».
+// «Мои сцены» (17): кнопка в верхней панели открывает окно (scenes.js) — недавние (после каждой картинки) и избранное; сохранить можно целиком или «без персонажей»;
+// загрузка заменяет сцену (шаг «Назад»), «без персонажей» накладывается на текущих героев.
 // Безопасность (safety.js) вшита: adult man / adult woman / adult в каждом блоке, анти-детские теги в негативе,
 // вычистка тегов про возраст.
 
@@ -38,6 +40,7 @@ import { buildPrompt } from './builder.js';
 import { showUndo, toast } from './notice.js';
 import { isCatBanned, isChipBanned, toggleCatBan, addChipBan, removeChipBan, removeCatBan, banCount } from './scenebans.js';
 import { openSceneBanList } from './banlist.js';
+import { initScenes, openScenes } from './scenes.js';
 
 // ---------- Режимы окна ----------
 
@@ -1861,6 +1864,7 @@ function colHtml() {
             <button type="button" class="chm-btn chm-scene-roll" title="Перебросить всё, что не закреплено замочком"><i class="fa-solid fa-dice"></i> Случайная сцена</button>
             <button type="button" class="chm-btn chm-scene-reset" title="Сбросить ракурс, сцену, детали и действия (готовая поза остаётся)"><i class="fa-solid fa-rotate-left"></i> Очистить</button>
             <button type="button" class="chm-btn chm-scene-undo" title="Откатить последний рандом или сброс" aria-label="Назад" disabled><i class="fa-solid fa-clock-rotate-left"></i></button>
+            <button type="button" class="chm-btn chm-scene-mine" title="Сохранённые и недавние сцены"><i class="fa-solid fa-film"></i> <span class="chm-scene-mine-t">Мои сцены</span></button>
         </div>
         <label class="chm-search chm-chipsearch">
             <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
@@ -2357,6 +2361,50 @@ function undoScene() {
     renderColKeep();
     save();
     updateUndoBtn();
+    return true;
+}
+
+/**
+ * Загрузить сцену из «Мои сцены» (этап 17). «Целиком» заменяет всё; «Без персонажей» накладывает детали, действия и окружение
+ * на текущих героев (кто они — остаётся), лишних героев добавляет пустыми карточками, а у «лишних» текущих стирает старые детали.
+ * Перед этим снимок идёт в «Назад». Свои чипы сохранения подмешиваются к твоим; чего нет в каталоге, тихо выпадает при нормализации.
+ */
+function applySavedScene(entry) {
+    if (!data || !entry?.data) return false;
+    const d = structuredClone(entry.data);
+    const s = st();
+    const snap = pushHistory();
+    for (const [g, list] of Object.entries(d.customChips || {})) {
+        if (!Array.isArray(list)) continue;
+        s.customChips[g] = [...new Set([...(s.customChips[g] || []), ...list.filter((t) => typeof t === 'string')])];
+    }
+    s.pmode = d.pmode === 'premade' ? 'premade' : 'builder';
+    s.pose = String(d.pose || '');
+    s.comic = d.comic !== false;
+    s.env = d.env && typeof d.env === 'object' ? d.env : {};
+    s.envPins = d.envPins && typeof d.envPins === 'object' ? d.envPins : {};
+    s.acts = Array.isArray(d.acts) ? d.acts : [];
+    s.edits = d.edits && typeof d.edits === 'object' ? d.edits : {};
+    s.wt = d.wt && typeof d.wt === 'object' ? d.wt : {};
+    const saved = Array.isArray(d.chars) ? d.chars : [];
+    if (entry.kind === 'pose') {
+        const n = Math.min(MAX_CHARS, Math.max(s.chars.length, saved.length));
+        while (s.chars.length < n) s.chars.push(emptyChar());
+        s.chars.forEach((card, i) => {
+            card.sel = saved[i]?.sel || {};
+            card.pins = saved[i]?.pins || {};
+        });
+    } else {
+        s.chars = saved.map((c) => ({ ...emptyChar(), ...c }));
+    }
+    normalizeState();
+    renderCol();
+    save();
+    const label = entry.name || 'Недавняя';
+    showUndo(entry.kind === 'pose' ? `Поза «${label}» применена к текущим героям` : `Сцена «${label}» загружена`, () => {
+        if (history[history.length - 1] === snap) undoScene();
+        else toast('После загрузки были другие шаги: откатывай кнопкой «Назад»');
+    });
     return true;
 }
 
@@ -2961,6 +3009,10 @@ function onClick(e) {
         undoScene();
         return;
     }
+    if (t.closest('.chm-scene-mine')) {
+        openScenes();
+        return;
+    }
     if (t.closest('.chm-scene-reset')) {
         pushHistory();
         s.shot = '';
@@ -3120,6 +3172,8 @@ export function initScene(mainEl, panelEl, callbacks = {}) {
     const head = panelEl.querySelector('.chm-panel-head');
     if (head) head.after(side);
     else panelEl.prepend(side);
+
+    initScenes({ load: applySavedScene });   // «Мои сцены» (этап 17)
 
     // Список «Теги» — под блоком генерации (как у «Персонажа»)
     tagsEl = document.createElement('div');

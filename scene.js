@@ -3179,9 +3179,9 @@ export function initScene(mainEl, panelEl, callbacks = {}) {
     tagsEl = document.createElement('div');
     tagsEl.className = 'chm-scene-tags';
     tagsEl.innerHTML = `
-        <div class="chm-rows-head"><span class="chm-mono-label">теги</span> <button type="button" class="chm-linkbtn chm-tags-resetw" title="Вернуть всем тегам вес ×1" hidden>Сбросить веса</button></div>
+        <div class="chm-trows-head"><span class="chm-mono-label">теги</span> <button type="button" class="chm-linkbtn chm-tags-resetw" title="Вернуть всем тегам вес ×1" hidden>Сбросить веса</button></div>
         <div class="chm-set-hint chm-trow-note" hidden></div>
-        <div class="chm-rows chm-scene-rows"></div>`;
+        <div class="chm-trows chm-scene-rows"></div>`;
     tagsEl.addEventListener('click', onTagsClick);
     tagsEl.addEventListener('input', onTagsInput);
     tagsEl.addEventListener('dblclick', onTagsDblClick);

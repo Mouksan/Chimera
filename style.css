@@ -4210,9 +4210,17 @@ button.chm-row-name:hover {
     margin-left: auto;
 }
 
-.chm-scene-tags .chm-rows-head {
+/* Свои классы, не chm-rows / chm-rows-head: панель «Персонажа» ищет первый .chm-rows в колонке и при смене стиля писала бы свои теги сюда */
+.chm-trows-head {
     display: flex;
     align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.chm-trows {
+    display: flex;
+    flex-direction: column;
     gap: 8px;
 }
 

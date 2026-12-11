@@ -4295,3 +4295,108 @@ button.chm-row-name:hover {
     flex-direction: column;
     gap: 8px;
 }
+
+/* ---------- Сцена, этап 18: фильтры поз и пресеты рандома ---------- */
+
+/* Строка «Пресет» под кнопками рандома */
+.chm-rndrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.chm-rndrow .chm-rnd-preset {
+    flex: 1;
+    min-width: 0;
+}
+
+/* Фильтры в библиотеке поз */
+.chm-pf {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.chm-pf-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.chm-pf-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.chm-pf-body[hidden] {
+    display: none;
+}
+
+.chm-pf-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.chm-pf-chips,
+.chm-rp-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* Окно «Пресеты рандома» */
+.chm-rp-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.chm-rp {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--chm-border);
+    border-radius: 12px;
+}
+
+.chm-rp.chm-active {
+    border-color: var(--chm-accent);
+}
+
+.chm-rp-main {
+    flex: 1;
+    min-width: 200px;
+}
+
+.chm-rp-name {
+    font-weight: 600;
+}
+
+.chm-rp-sum {
+    margin-top: 2px;
+    font-size: 0.85em;
+    opacity: 0.75;
+}
+
+.chm-rp-btns {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.chm-rp-pfs {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.chm-rp-camrow {
+    margin-top: 6px;
+}

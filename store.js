@@ -98,6 +98,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
         locks: { pose: false, shot: false, env: false },
         // этап 14: bans — баны рандома { cats: [категории], tags: { категория: [чипы] } }; wt — веса тегов по блокам { common|a|b…: { тег: 0.5…2 } }; envPins — закрепы чипов раздела «Сцена» { категория: [чипы] }
         bans: { cats: [], tags: {} },
+        // этап 18: pf — выбранные фильтры поз; rndPresets — свои пресеты рандома; rndPreset — id выбранного пресета ('' — без пресета)
+        pf: [],
+        rndPresets: [],
+        rndPreset: '',
         wt: {},
         envPins: {},
         // каркас (6б): какие разделы и группы деталей развёрнуты / скрыты и свои чипы по группам деталей

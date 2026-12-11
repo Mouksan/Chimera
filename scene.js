@@ -31,6 +31,8 @@
 // выбранные чипы видны всегда); «↶» откатывает «Случайную сцену», «Очистить», 🎲 категории и бан чипа (20 шагов, в памяти); у веса двойной клик возвращает ×1, у списка «Теги» есть «Сбросить веса».
 // «Мои сцены» (17): кнопка в верхней панели открывает окно (scenes.js) — недавние (после каждой картинки) и избранное; сохранить можно целиком или «без персонажей»;
 // загрузка заменяет сцену (шаг «Назад»), «без персонажей» накладывается на текущих героев.
+// Фильтры поз и пресеты рандома (18): в библиотеке поз строка «Фильтры» (авто-метки по таблице слов из posefilters.js + твои «Метки» из редактора позы; внутри группы «или», между группами «и»);
+// список «Пресет» рядом с рандомом (presets.js) сужает «Случайную сцену»: позы, действия (в «Конструкторе» бросаются впервые), детали, окружение, камера.
 // Безопасность (safety.js) вшита: adult man / adult woman / adult в каждом блоке, анти-детские теги в негативе,
 // вычистка тегов про возраст.
 
@@ -41,6 +43,8 @@ import { showUndo, toast } from './notice.js';
 import { isCatBanned, isChipBanned, toggleCatBan, addChipBan, removeChipBan, removeCatBan, banCount } from './scenebans.js';
 import { openSceneBanList } from './banlist.js';
 import { initScenes, openScenes } from './scenes.js';
+import { POSE_FILTER_GROUPS, OWN_PREFIX, OWN_LABEL, poseFilterIds, matchPoseFilters, cleanLabels, filterLabel } from './posefilters.js';
+import { initPresets, openPresets, activePreset, presetOptionsHtml, setActivePreset, normalizePresets } from './presets.js';
 
 // ---------- Режимы окна ----------
 
@@ -263,6 +267,8 @@ function cleanPose(raw, base) {
     }
     if (r.one) out.one = 1;
     if (r.soft) out.soft = 1;
+    const tags = cleanLabels(r.tags);   // свои метки для поиска и фильтров (этап 18)
+    if (tags.length) out.tags = tags;
     const story = (Array.isArray(r.story) ? r.story : [])
         .map((pn) => [POSE_WHO.includes(pn?.[0]) ? pn[0] : '', String(pn?.[1] || '').trim()])
         .filter((pn) => pn[1]);
@@ -318,7 +324,14 @@ function rebuildPoses() {
     for (const c of copiesOf[''] || []) poses[c] = { ...copies[c].pose, mod: 'copy', orig: '' };
     data.poses = poses;
     data.names = Object.keys(poses);
-    data.hay = new Map(data.names.map((n) => [n, normQuery(`${n} ${(poses[n].sh || []).join(' ')}`)]));
+    data.hay = new Map(data.names.map((n) => [n, normQuery(`${n} ${(poses[n].sh || []).join(' ')} ${(poses[n].tags || []).join(' ')}`)]));
+    // Фильтры поз (этап 18а): какие фильтры подходят каждой позе, и список своих меток
+    data.pf = new Map(data.names.map((n) => [n, poseFilterIds(n, poses[n])]));
+    const own = new Map();
+    for (const n of data.names) for (const t of poses[n].tags || []) if (!own.has(OWN_PREFIX + normQuery(t))) own.set(OWN_PREFIX + normQuery(t), t);
+    data.pfOwn = [...own].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+    const known = new Set([...POSE_FILTER_GROUPS.flatMap((g) => g.items.map((it) => it.id)), ...data.pfOwn.map((o) => o.id)]);
+    s.pf = (Array.isArray(s.pf) ? s.pf : []).filter((id) => known.has(id));
     const counts = { all: data.names.length };
     for (const n of data.names) counts[poses[n].c] = (counts[poses[n].c] || 0) + 1;
     data.counts = counts;
@@ -519,6 +532,7 @@ function normalizeState() {
     st.env = env;
     st.envPins = cleanPins(st.envPins, st.env);
     normBans(st);   // баны — после своих чипов и «Сцены»: ссылаются на них
+    normalizePresets();   // пресеты рандома (этап 18б): только существующие категории
 
     // Персонажи сцены: список из 2–5 карточек. Старые слоты A/B/C (до этапа 7) переезжают в список один раз;
     // сами `slots` остаются нетронутыми (на случай отката на прошлую версию)
@@ -1194,7 +1208,7 @@ function filteredPoses() {
     const hit = (n) => !query || data.hay.get(n).includes(query);
     // «— пусто —» стоит первой и от категории не зависит (поиск сужает список, как и остальные позы)
     const blank = data.names.filter((n) => data.poses[n].empty && hit(n));
-    const rest = data.names.filter((n) => !data.poses[n].empty && (cat === 'all' || data.poses[n].c === cat) && hit(n));
+    const rest = data.names.filter((n) => !data.poses[n].empty && (cat === 'all' || data.poses[n].c === cat) && hit(n) && matchPoseFilters(data.pf.get(n), st().pf));
     return [...blank, ...rest];
 }
 
@@ -1215,12 +1229,51 @@ function scrollActivePose() {
     else if (act.offsetTop + act.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = act.offsetTop + act.offsetHeight - box.clientHeight;
 }
 
+// ----- Фильтры поз (этап 18а) -----
+
+let pfOpen = false;
+
+function pfBodyHtml() {
+    const sel = new Set(st().pf);
+    const chip = (id, label) => `<button type="button" class="chm-chip chm-pf-chip${sel.has(id) ? ' chm-active' : ''}" data-pf="${escapeHtml(id)}" aria-pressed="${sel.has(id)}">${escapeHtml(label)}</button>`;
+    const groups = POSE_FILTER_GROUPS.map((g) => `<div class="chm-pf-group"><span class="chm-mono-label">${g.label}</span><div class="chm-pf-chips">${g.items.map((it) => chip(it.id, it.label)).join('')}</div></div>`);
+    if (data.pfOwn.length) groups.push(`<div class="chm-pf-group"><span class="chm-mono-label">${OWN_LABEL}</span><div class="chm-pf-chips">${data.pfOwn.map((o) => chip(o.id, o.label)).join('')}</div></div>`);
+    return groups.join('');
+}
+
+function renderPf() {
+    const root = col?.querySelector('.chm-pf');
+    if (!root || !data) return;
+    const n = st().pf.length;
+    const toggle = root.querySelector('.chm-pf-toggle');
+    toggle.textContent = n ? `Фильтры · ${n}` : 'Фильтры';
+    toggle.classList.toggle('chm-active', n > 0);
+    toggle.setAttribute('aria-expanded', String(pfOpen));
+    root.querySelector('.chm-pf-reset').hidden = !n;
+    const body = root.querySelector('.chm-pf-body');
+    body.hidden = !pfOpen;
+    if (pfOpen) body.innerHTML = pfBodyHtml();
+}
+
+/** Фильтры или категория поменялись: если выбранной позы нет в списке, встаёт первая из списка (как при смене категории). */
+function afterPoseFilterChange() {
+    const s = st();
+    const list = filteredPoses();
+    if (list.length && !list.includes(s.pose)) s.pose = list.find((n) => !data.poses[n].empty) || list[0];
+    renderPoseList();
+    updatePoseLabel();
+    renderChars();
+    renderComicRow();
+    save();
+}
+
 function renderPoseList() {
     if (!col) return;
     const list = filteredPoses();
     const real = list.filter((n) => !data.poses[n].empty).length;
     const box = col.querySelector('.chm-scene-poses');
-    box.innerHTML = list.map(poseButton).join('') || '<div class="chm-prompt-empty">// ничего не нашла — попробуй короче или по-английски</div>';
+    box.innerHTML = list.map(poseButton).join('') || `<div class="chm-prompt-empty">// ${st().pf.length ? 'Под такие фильтры поз нет' : 'ничего не нашла — попробуй короче или по-английски'}</div>`;
+    renderPf();
     const total = data.counts[st().cat] ?? data.counts.all;
     col.querySelector('.chm-scene-shown').textContent = real === total ? `${total}` : `${real} из ${total}`;
     scrollActivePose();
@@ -1235,8 +1288,11 @@ function updatePoseLabel() {
     const chip = col.querySelector('.chm-pose-filter');
     if (chip) {
         const cat = CATS.find((c) => c.id === st().cat);
-        chip.hidden = st().cat === 'all';
-        chip.textContent = cat ? `${cat.label} ✕` : '';
+        const parts = [];
+        if (st().cat !== 'all' && cat) parts.push(cat.label);
+        if (st().pf.length) parts.push(`Фильтры · ${st().pf.length}`);
+        chip.hidden = !parts.length;
+        chip.textContent = parts.length ? `${parts.join(' · ')} ✕` : '';
     }
 }
 
@@ -1642,6 +1698,10 @@ function openPoseEditor(key) {
                 <label class="chm-pe-field"><span class="chm-pe-lab">Категория</span>
                     <select class="text_pole chm-pe-cat">${CATS.filter((c) => c.id !== 'all').map((c) => `<option value="${c.id}" ${c.id === a.c ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}</select>
                 </label>
+                <label class="chm-pe-field"><span class="chm-pe-lab">Метки</span>
+                    <textarea class="text_pole chm-pe-area" data-f="tags" rows="1" spellcheck="false" autocomplete="off" placeholder="любимая, у окна">${escapeHtml((a.tags || []).join(', '))}</textarea>
+                    <span class="chm-set-hint">Метки для поиска и фильтров, через запятую</span>
+                </label>
                 ${fieldArea('sh', 'Общие теги', 3)}
                 ${fieldArea('top', 'Теги актива (source)')}
                 ${fieldArea('bot', 'Теги пассива (target)')}
@@ -1699,6 +1759,7 @@ function openPoseEditor(key) {
             c: wrap.querySelector('.chm-pe-cat').value,
             sh: val('sh'), top: val('top'), bot: val('bot'), third: val('third'), cam: val('cam'), place: val('place'), layout: val('layout'),
             one: wrap.querySelector('.chm-pe-one').checked, soft: wrap.querySelector('.chm-pe-soft').checked,
+            tags: val('tags'),
             story: panels,
         }, a);
     };
@@ -1815,6 +1876,13 @@ function colHtml() {
                     <input type="search" class="chm-search-input chm-scene-q" placeholder="Найти позу…" autocomplete="off" spellcheck="false" value="${escapeHtml(s.q)}">
                 </label>
                 <div class="chm-scene-cats">${cats}</div>
+                <div class="chm-pf">
+                    <div class="chm-pf-bar">
+                        <button type="button" class="chm-btn chm-pf-toggle" aria-expanded="false">Фильтры</button>
+                        <button type="button" class="chm-linkbtn chm-pf-reset" hidden>Сбросить фильтры</button>
+                    </div>
+                    <div class="chm-pf-body" hidden></div>
+                </div>
                 <div class="chm-scene-poses" role="listbox" aria-label="Поза"></div>
             </div>
         </div>
@@ -1865,6 +1933,11 @@ function colHtml() {
             <button type="button" class="chm-btn chm-scene-reset" title="Сбросить ракурс, сцену, детали и действия (готовая поза остаётся)"><i class="fa-solid fa-rotate-left"></i> Очистить</button>
             <button type="button" class="chm-btn chm-scene-undo" title="Откатить последний рандом или сброс" aria-label="Назад" disabled><i class="fa-solid fa-clock-rotate-left"></i></button>
             <button type="button" class="chm-btn chm-scene-mine" title="Сохранённые и недавние сцены"><i class="fa-solid fa-film"></i> <span class="chm-scene-mine-t">Мои сцены</span></button>
+        </div>
+        <div class="chm-rndrow">
+            <span class="chm-mono-label">Пресет</span>
+            <select class="text_pole chm-rnd-preset" title="Сужает то, что бросает «Случайная сцена»: позы, действия, детали, окружение, камера">${presetOptionsHtml()}</select>
+            <button type="button" class="chm-icon-btn chm-rnd-edit" title="Править пресеты" aria-label="Править пресеты"><i class="fa-solid fa-gear"></i></button>
         </div>
         <label class="chm-search chm-chipsearch">
             <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
@@ -2112,14 +2185,19 @@ function rollScene() {
     const s = st();
     const L = s.locks;
     const premade = s.pmode === 'premade';
+    const P = activePreset();   // пресет рандома (этап 18): null — без пресета, всё как раньше
     s.edits = {};   // «Случайная сцена» — полная пересборка: ручные правки промта и веса сбрасываются
     s.wt = {};
 
     if (premade && !L.pose) {
-        const pool = filteredPoses().filter((n) => !data.poses[n].empty && !(data.poses[n].third && !cardFilled(s.chars[2])));
+        // с пресетом позы сужаются ещё и его категорией и фильтрами (вместе с тем, что выбрано в библиотеке)
+        const poseOk = (n) => !P || ((P.cat === 'all' || data.poses[n].c === P.cat) && matchPoseFilters(data.pf.get(n), P.pf));
+        const pool = filteredPoses().filter((n) => !data.poses[n].empty && !(data.poses[n].third && !cardFilled(s.chars[2])) && poseOk(n));
         if (pool.length) s.pose = pick(pool);
+        else if (P) toast(`Под пресет «${P.name}» подходящих поз нет: оставила прежнюю`);
     }
-    if (!L.shot) {
+    if (P && P.acts.length && !premade) rollPresetActs(P);
+    if (!L.shot && (!P || P.cam)) {
         // Камера (этап 15): ракурс и крупность плана — каждая примерно в трети случаев остаётся пустой (кадр берётся из готовой позы, как раньше «без кадра»).
         // Закреплённое остаётся, забаненное не берётся, забаненную категорию не трогаем
         for (const g of CAM_NAMES) {
@@ -2136,11 +2214,12 @@ function rollScene() {
     // Сцена: бросаем локацию и атмосферу (сеттинг и обстановку не трогаем). Если у готовой позы своё место, локацию и атмосферу очищаем — работает место позы
     if (!L.env) {
         const own = premade ? data.poses[s.pose]?.place : null;
-        for (const [g, [lo, hi]] of Object.entries(ENV_ROLL)) {
-            if (isHidden(g) || isCatBanned(g)) continue;   // забаненная категория: рандом её выбор не трогает
+        for (const g of P ? P.env : Object.keys(ENV_ROLL)) {
+            const [lo, hi] = ENV_ROLL[g] || [1, 1];
+            if (!data.envGroups[g] || isHidden(g) || isCatBanned(g)) continue;   // забаненная категория: рандом её выбор не трогает
             const pins = getPins(ENV_OWNER, g).filter((t) => (s.env[g] || []).includes(t));   // закреплённые остаются
             const pool = (data.envGroups[g] || []).filter((t) => !pins.includes(t) && !isChipBanned(g, t));
-            const want = own && own.length ? 0 : Math.min(lo + Math.floor(Math.random() * (hi - lo + 1)), pool.length);
+            const want = own && own.length && ENV_ROLL[g] ? 0 : Math.min(lo + Math.floor(Math.random() * (hi - lo + 1)), pool.length);
             const chosen = new Set();
             while (chosen.size < want) chosen.add(pick(pool));
             setSel(ENV_OWNER, g, [...pins, ...chosen]);
@@ -2149,7 +2228,8 @@ function rollScene() {
     // Детали: у каждого персонажа свои, 2–5 встроенных чипов из его видимых категорий (кроме тела — это конструктор позы); замок персонажа держит.
     // Бросаем тем, кто в сцене (по роли или с заполненной карточкой); в «Конструкторе» — всем карточкам. Свои чипы рандом не берёт
     const a = premade ? data.poses[s.pose] : BLANK;
-    const cats = Object.keys(data.detGroups).filter((g) => !isHidden(g) && !BODY_CATS.includes(g));
+    const allowed = (g) => !P || P.dets.includes(g);   // пресет: какие категории деталей рандому можно менять
+    const cats = Object.keys(data.detGroups).filter((g) => !isHidden(g) && !BODY_CATS.includes(g) && allowed(g));
     s.chars.forEach((card, i) => {
         if (card.lock) return;
         if (!a?.empty && !roleNeeded(a, i) && !cardFilled(card)) return;
@@ -2157,7 +2237,7 @@ function rollScene() {
         const keep = {};
         for (const g of Object.keys(data.detGroups)) {
             const cur = card.sel?.[g] || [];
-            const stay = BODY_CATS.includes(g) || isCatBanned(g) ? cur : cur.filter((t) => (card.pins?.[g] || []).includes(t));
+            const stay = BODY_CATS.includes(g) || isCatBanned(g) || (!isHidden(g) && !allowed(g)) ? cur : cur.filter((t) => (card.pins?.[g] || []).includes(t));
             if (stay.length) keep[g] = [...stay];
         }
         const sel = { ...keep };
@@ -2167,6 +2247,25 @@ function rollScene() {
     });
     renderCol();
     save();
+}
+
+/**
+ * Пресет с категориями действий: в «Конструкторе» «Случайная сцена» заменяет действия на одно-два из них (по категории, потом чип).
+ * Остаются закреплённые действия и всё из забаненных категорий; забаненные чипы и скрытые категории не берутся.
+ */
+function rollPresetActs(P) {
+    const s = st();
+    s.acts = s.acts.filter((e) => e.pin || isCatBanned(e.g));
+    const groups = P.acts.filter((g) => data.actGroups[g] && !isHidden(g) && !isCatBanned(g));
+    const n = Math.random() < 0.5 ? 1 : 2;
+    for (let k = 0; k < n; k++) {
+        const have = new Set(s.acts.map((e) => e.t));
+        const open = groups.filter((g) => builtinOf(g).some((t) => !isChipBanned(g, t) && !have.has(t)));
+        if (!open.length) return;
+        const g = pick(open);
+        const t = pick(builtinOf(g).filter((x) => !isChipBanned(g, x) && !have.has(x)));
+        setSel(ACT_OWNER, g, [...getSel(ACT_OWNER, g), t]);
+    }
 }
 
 /** 2–5 случайных встроенных чипов из видимых категорий (без забаненных) → { категория: [теги] }. */
@@ -2362,6 +2461,23 @@ function undoScene() {
     save();
     updateUndoBtn();
     return true;
+}
+
+/** Что знает presets.js о каталоге: категории поз, действий, деталей (без тела), окружения (без камеры), свои метки поз. */
+function presetCatalog() {
+    if (!data) return { cats: CATS, acts: [], dets: [], env: [], ownTags: [] };
+    return {
+        cats: CATS,
+        acts: Object.keys(data.actGroups),
+        dets: Object.keys(data.detGroups).filter((g) => !BODY_CATS.includes(g)),
+        env: Object.keys(data.envGroups).filter((g) => !CAM_NAMES.includes(g)),
+        ownTags: data.pfOwn || [],
+    };
+}
+
+function refreshPresetSelect() {
+    const sel = col?.querySelector('.chm-rnd-preset');
+    if (sel) sel.innerHTML = presetOptionsHtml();
 }
 
 /**
@@ -2894,7 +3010,25 @@ function onClick(e) {
     }
 
     // Поза: фильтр-чип, поле, ‹ ›, библиотека
+    if (t.closest('.chm-pf-toggle')) {
+        pfOpen = !pfOpen;
+        renderPf();
+        return;
+    }
+    const pfChip = t.closest('.chm-pf-chip');
+    if (pfChip) {
+        const id = pfChip.dataset.pf;
+        s.pf = s.pf.includes(id) ? s.pf.filter((x) => x !== id) : [...s.pf, id];
+        afterPoseFilterChange();
+        return;
+    }
+    if (t.closest('.chm-pf-reset')) {
+        s.pf = [];
+        afterPoseFilterChange();
+        return;
+    }
     if (t.closest('.chm-pose-filter')) {
+        s.pf = [];
         s.cat = 'all';
         col.querySelectorAll('.chm-scene-cat').forEach((b) => b.classList.toggle('chm-active', b.dataset.cat === 'all'));
         renderPoseList();
@@ -3013,6 +3147,10 @@ function onClick(e) {
         openScenes();
         return;
     }
+    if (t.closest('.chm-rnd-edit')) {
+        openPresets();
+        return;
+    }
     if (t.closest('.chm-scene-reset')) {
         pushHistory();
         s.shot = '';
@@ -3088,6 +3226,10 @@ function onInput(e) {
 
 function onChange(e) {
     if (!data) return;
+    if (e.target.closest('.chm-rnd-preset')) {
+        setActivePreset(e.target.value);
+        return;
+    }
     if (e.target.closest('.chm-nsfw')) {
         st().nsfw = e.target.value;
         save();
@@ -3174,6 +3316,7 @@ export function initScene(mainEl, panelEl, callbacks = {}) {
     else panelEl.prepend(side);
 
     initScenes({ load: applySavedScene });   // «Мои сцены» (этап 17)
+    initPresets({ catalog: presetCatalog, onChange: refreshPresetSelect });   // пресеты рандома (этап 18)
 
     // Список «Теги» — под блоком генерации (как у «Персонажа»)
     tagsEl = document.createElement('div');
